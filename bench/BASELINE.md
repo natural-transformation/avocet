@@ -131,3 +131,33 @@ In a separate Scala.js run under Node, the same render/diff/swap workload
 fell from 188.26 to 52.90 µs/cycle (3.56×). These are medians of nine batches
 of 2,048 cycles after 8,192 warmup cycles. Every measured cycle emitted
 the expected two sets.
+
+### Attribute count comparison (2026-12-03)
+
+The parameterized `manyAttrsOneChange` benchmark reuses its rendering
+callback. All three revisions used the benchmark file from `b7b83f0` on
+the machine above, with the same three-fork settings. Times are JVM means
+with JMH's 99.9% confidence intervals.
+
+| Attributes | Main `9c7a9ca` (µs/cycle) | Revised PR `b7b83f0` (µs/cycle) |
+| ---: | ---: | ---: |
+| 4 | 0.788 ± 0.008 | 0.786 ± 0.007 |
+| 8 | 1.548 ± 0.045 | 1.496 ± 0.012 |
+| 16 | 3.538 ± 0.030 | 3.188 ± 0.015 |
+| 64 | 27.199 ± 0.297 | 12.053 ± 0.050 |
+
+At eight attributes the original PR (`8dc17a0`) took 1.596 ± 0.019 µs.
+The main and revised intervals overlap at this size. The shared regression
+test checks the retained index payload directly and observes zero bytes on
+a fresh eight-attribute context. At 2,048 attributes the context retains
+16 KiB beyond `bufferCapacity`. Steady-state allocation per cycle measures
+a different cost. See the [memory allocation model](../README.md#memory-allocation-model-explanation).
+
+At 64 attributes the revised workload ran **2.26× faster** than main on the
+JVM. Repeating the Scala.js check above gave 190.94 → 53.81 µs/cycle
+(**3.55×**).
+
+```bash
+nix develop . --no-write-lock-file --command sbt \
+  'bench/Jmh/run -wi 5 -i 5 -f 3 -w 1 -r 1 -p attributes=4,8,16,64 -prof gc .*DiffScenariosBenchmark.manyAttrsOneChange'
+```
