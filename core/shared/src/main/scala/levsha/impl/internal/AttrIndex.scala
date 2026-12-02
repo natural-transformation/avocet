@@ -1,0 +1,81 @@
+package avocet.impl.internal
+
+import java.nio.ByteBuffer
+import java.util.Arrays
+
+/** Points each name hash at its first attribute record. The caller still
+  * compares the namespace, role and name bytes starting at that position.
+  */
+private[impl] final class AttrIndex {
+  private final val MinEntries = 8
+  private var offsets = Array.emptyIntArray
+  private var mask = 0
+  private var start = 0
+  private var end = 0
+  private var lookupsBeforeBuild = 0
+
+  def reset(first: Int): Unit = {
+    start = first
+    mask = 0
+    lookupsBeforeBuild = MinEntries
+  }
+
+  // The opcode and namespace precede the four-byte hash and two-byte name length.
+  private def nameHash(tape: ByteBuffer, pos: Int): Int = tape.getInt(pos + 2)
+
+  private def next(tape: ByteBuffer, pos: Int): Int = {
+    val nameLength = tape.getShort(pos + 6) & 0xffff
+    val valueStart = pos + Op.OpAttrSize + nameLength
+    valueStart + tape.getInt(valueStart - 4)
+  }
+
+  // An attribute always follows an OPEN record, so zero is a free slot.
+  private def slot(tape: ByteBuffer, hash: Int): Int = {
+    var i = (hash ^ (hash >>> 16)) & mask
+    while (offsets(i) != 0 && nameHash(tape, offsets(i)) != hash)
+      i = (i + 1) & mask
+    i
+  }
+
+  private def build(tape: ByteBuffer): Unit = {
+    var count = 0
+    var pos = start
+    while (tape.get(pos) == Op.OpAttr) {
+      count += 1
+      pos = next(tape, pos)
+    }
+    end = pos // LAST_ATTR also serves as the start of an unsuccessful search.
+
+    // Scanning a few attributes costs less than setting up the table.
+    if (count >= MinEntries) {
+      val size = Integer.highestOneBit(count - 1) * 4
+      if (offsets.length < size) offsets = new Array[Int](size)
+      else Arrays.fill(offsets, 0, size, 0)
+      mask = size - 1
+      pos = start
+      while (pos < end) {
+        val i = slot(tape, nameHash(tape, pos))
+        if (offsets(i) == 0) offsets(i) = pos
+        pos = next(tape, pos)
+      }
+    }
+  }
+
+  def firstPossible(tape: ByteBuffer, hash: Int): Int = {
+    // Few queries (including adding or removing a whole list) need no index.
+    if (lookupsBeforeBuild > 0) {
+      lookupsBeforeBuild -= 1
+      if (lookupsBeforeBuild == 0) build(tape)
+    }
+    if (mask == 0) start
+    else {
+      val pos = offsets(slot(tape, hash))
+      if (pos == 0) end else pos
+    }
+  }
+
+  // Even the shortest attribute record uses more bytes than its share of the
+  // table. Release an oversized index even when the tape is at its size floor.
+  def trim(baselineBytes: Long): Unit =
+    if (offsets.length.toLong * 4 > baselineBytes) offsets = Array.emptyIntArray
+}
