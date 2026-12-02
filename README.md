@@ -4,7 +4,7 @@
 
 # Avocet
 
-Avocet is a fast HTML template engine and eDSL for Scala 3. Optimized templates render without allocating a template object tree per render; the render buffers, the node index of a DOM backend and application data are retained (see "Memory allocation model" below).
+Avocet is a fast HTML template engine and eDSL for Scala 3. Optimized templates render without allocating a template object tree per render. The [memory allocation model](#memory-allocation-model-explanation) describes the storage retained across updates.
 Avocet supports changeset inference, which allows to use it as virtual-dom-like middleware.
 
 **Requirements:** Scala 3.3+ and JDK 21+.
@@ -88,11 +88,11 @@ bench / Jmh / run .StaticRenderingComparision
 Avocet can be used as virtual-DOM-like middleware. Unlike other popular
 virtual DOM solutions, Avocet does not build an object tree for the new
 virtual DOM: templates write into a byte buffer and changes are inferred by
-comparing two buffers. Memory is bounded by the two render buffers (which
-grow with the largest rendered document and shrink again through `trim()`
-or a `TrimPolicy`), the DOM backend's node index and the handler table;
-`dispose(target)` releases them. Allocation per update is small but not
-zero; the measured figures per workload are in
+comparing two buffers. The buffers grow with the largest rendered document
+and shrink through `trim()` or an automatic `TrimPolicy`. Each diff context
+also reuses an array of offsets for large attribute lists. The DOM backend
+retains its node index and handler table until `dispose(target)` releases
+the root. Measured allocations per workload are in
 [IMPLEMENTATION-EVIDENCE.md](IMPLEMENTATION-EVIDENCE.md) and
 [bench/BASELINE.md](bench/BASELINE.md).
 
@@ -347,9 +347,17 @@ Optimized templates do not allocate a template object tree per render:
 `RenderContext` methods (unlike template engines that represent their
 templates as an AST on the heap). What is still allocated per render is
 what the template computes (encoded attribute values, iterators of the
-collections it walks) plus whatever the performer does with the changes;
-retained memory is the render buffers, the backend's node index and the
-misc entries. The measured per-cycle and retained figures are in
+collections it walks) plus whatever the performer does with the changes.
+Between updates, the renderer retains its buffers, the backend's node
+index and the misc entries. Each diff context also retains a reusable
+integer array once repeated lookups index a large attribute list. The array
+holds the next power of two at or above twice the largest indexed list's
+attribute count, in four-byte slots. Indexing 2,048 attributes retains
+4,096 slots, or 16 KiB of array payload beyond the tapes reported by
+`bufferCapacity`. Manual and automatic trims release the array when
+its byte size exceeds the current baseline's used bytes, even if the tape
+is already at its minimum capacity. The measured per-cycle and retained
+figures are in
 [IMPLEMENTATION-EVIDENCE.md](IMPLEMENTATION-EVIDENCE.md).
 
 For example,

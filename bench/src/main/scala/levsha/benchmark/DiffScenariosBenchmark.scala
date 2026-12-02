@@ -33,7 +33,6 @@ class DiffScenariosBenchmark {
   var textChange: DiffRenderContext[Nothing] = _
   var attrChange: DiffRenderContext[Nothing] = _
   var deepCtx: DiffRenderContext[Nothing] = _
-  var manyAttrsCtx: DiffRenderContext[Nothing] = _
   var longNamesCtx: DiffRenderContext[Nothing] = _
   var collidingCtx: DiffRenderContext[Nothing] = _
   var churnCtx: DiffRenderContext[Nothing] = _
@@ -46,7 +45,6 @@ class DiffScenariosBenchmark {
     textChange = withBaseline(wide(_, nodes))
     attrChange = withBaseline(wide(_, nodes))
     deepCtx = withBaseline(deep(_, 200))
-    manyAttrsCtx = withBaseline(manyAttrs(_, 64))
     longNamesCtx = withBaseline(longNames(_, nodes))
     collidingCtx = withBaseline(colliding(_, nodes, "t86388"))
     churnCtx = withBaseline(wide(_, 20))
@@ -75,9 +73,9 @@ class DiffScenariosBenchmark {
 
   @Benchmark def deepUnchanged(): Int = cycle(deepCtx, performer)(deep(_, 200))
 
-  @Benchmark def manyAttrsOneChange(): Int = {
+  @Benchmark def manyAttrsOneChange(state: AttributeChangeState): Int = {
     tick += 1
-    cycle(manyAttrsCtx, performer)(manyAttrs(_, 64, tick % 64))
+    cycle(state.context, performer)(manyAttrs(_, state.attributes, tick % state.attributes))
   }
 
   @Benchmark def longNamesUnchanged(): Int = cycle(longNamesCtx, performer)(longNames(_, nodes))
@@ -99,6 +97,21 @@ class DiffScenariosBenchmark {
   }
 
   var tick: Int = 0
+}
+
+/** A separate JMH state keeps the attribute-count parameter specific to this workload. */
+@State(Scope.Thread)
+class AttributeChangeState {
+  @Param(Array("64"))
+  var attributes: Int = _
+  var context: DiffRenderContext[Nothing] = _
+
+  @Setup(Level.Trial)
+  def setup(): Unit = {
+    import DiffScenariosBenchmark._
+    require(attributes > 0 && attributes <= attrNames.length, s"attributes must be between 1 and ${attrNames.length}")
+    context = withBaseline(manyAttrs(_, attributes))
+  }
 }
 
 object DiffScenariosBenchmark {

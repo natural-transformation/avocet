@@ -207,8 +207,30 @@ object DiffRenderContextRegressionTest extends TestSuite {
       "thousands of reordered attributes retain a changed tail value" - {
         val common = unchangedAttrs(2048)
         val before = element(common :+ (AttrDef("title") := "old"))
-        val after = element((AttrDef("title") := "new") +: common.reverse)
+        // The ninth lookup finds the changed value at the end of the indexed baseline.
+        val (leading, remaining) = common.reverse.splitAt(8)
+        val after = element((leading :+ (AttrDef("title") := "new")) ++ remaining)
         assert(runDiff(before, after) == Seq(setAttr("1", "title", html5, "new")))
+      }
+
+      "an eighth and final lookup leaves the index unallocated" - {
+        import PerfFixtures.{CountingPerformer, cycle, manyAttrs, withBaseline}
+        val rc = withBaseline(manyAttrs(_, 8, 0))
+        val performer = new CountingPerformer
+        def update(count: Int, changed: Int): Int =
+          cycle(rc, performer)(manyAttrs(_, count, changed))
+
+        for (changed <- 1 until 8) {
+          val changes = update(8, changed)
+          assert(changes == 2, rc.retainedAttrIndexBytes == 0)
+        }
+        val shrink = update(7, 0)
+        assert(shrink == 2, rc.retainedAttrIndexBytes == 0)
+        val grow = update(8, 1)
+        assert(grow == 3, rc.retainedAttrIndexBytes == 0)
+
+        val ninth = update(9, 2)
+        assert(ninth == 3, rc.retainedAttrIndexBytes > 0)
       }
     }
 

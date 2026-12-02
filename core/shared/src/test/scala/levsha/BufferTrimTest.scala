@@ -11,7 +11,7 @@ import utest._
   */
 object BufferTrimTest extends TestSuite {
 
-  import PerfFixtures.{CountingPerformer, wide}
+  import PerfFixtures.{CountingPerformer, manyAttrs, wide}
 
   val Initial = 1024
 
@@ -48,6 +48,30 @@ object BufferTrimTest extends TestSuite {
       val buffer = new OwnedChangesPerformer.Buffer
       cycle(rc, buffer)(wide(_, 20))
       assert(buffer.drain() == Vector(OwnedChange.CreateText(Id("1_4_1"), "text")))
+    }
+
+    "trim releases a wide attribute index even when the tape is at its size floor" - {
+      val floor = 512 * 1024
+      val rc = DiffRenderContext[Nothing](initialBufferSize = floor)
+      val performer = new CountingPerformer
+      def update(count: Int, changed: Int = -1): Int =
+        cycle(rc, performer)(manyAttrs(_, count, changed))
+
+      update(2048)
+      assert(update(2048, changed = 0) == 1)
+      // 2,048 indexed attributes occupy 4,096 four-byte slots.
+      val peakIndexBytes = 4096 * 4
+      assert(rc.retainedAttrIndexBytes == peakIndexBytes)
+      update(1)
+      assert(rc.baselineSize < peakIndexBytes && rc.retainedAttrIndexBytes == peakIndexBytes)
+      // trim() reports whether the tape shrank. The index can be released independently.
+      assert(rc.bufferCapacity == floor)
+      assert(!rc.trim())
+      assert(rc.bufferCapacity == floor && rc.retainedAttrIndexBytes == 0)
+      assert(update(1, changed = 0) == 1)
+      update(2048)
+      assert(update(2048, changed = 0) == 1)
+      assert(rc.retainedAttrIndexBytes == peakIndexBytes)
     }
 
     "trim refuses a document under construction or a finalized unpublished one" - {

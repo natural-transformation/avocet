@@ -14,6 +14,8 @@ private[impl] final class AttrIndex {
   private var end = 0
   private var lookupsBeforeBuild = 0
 
+  def retainedBytes: Long = offsets.length.toLong * 4
+
   def reset(first: Int): Unit = {
     start = first
     mask = 0
@@ -61,11 +63,11 @@ private[impl] final class AttrIndex {
     }
   }
 
-  def firstPossible(tape: ByteBuffer, hash: Int): Int = {
-    // Few queries (including adding or removing a whole list) need no index.
+  /** The query tape is positioned at the opcode following the current attribute. */
+  def firstPossible(tape: ByteBuffer, hash: Int, queries: ByteBuffer): Int = {
     if (lookupsBeforeBuild > 0) {
       lookupsBeforeBuild -= 1
-      if (lookupsBeforeBuild == 0) build(tape)
+      if (lookupsBeforeBuild == 0 && queries.get(queries.position()) == Op.OpAttr) build(tape)
     }
     if (mask == 0) start
     else {
@@ -77,5 +79,5 @@ private[impl] final class AttrIndex {
   // Even the shortest attribute record uses more bytes than its share of the
   // table. Release an oversized index even when the tape is at its size floor.
   def trim(baselineBytes: Long): Unit =
-    if (offsets.length.toLong * 4 > baselineBytes) offsets = Array.emptyIntArray
+    if (retainedBytes > baselineBytes) offsets = Array.emptyIntArray
 }

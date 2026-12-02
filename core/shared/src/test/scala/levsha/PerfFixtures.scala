@@ -45,7 +45,7 @@ object PerfFixtures {
     rc.closeNode("div")
   }
 
-  val attrNames: Array[String] = Array.tabulate(512)(i => s"data-attribute-$i")
+  val attrNames: Array[String] = Array.tabulate(2048)(i => s"data-attribute-$i")
 
   /** Counts operations without decoding anything; keeps the JIT honest. */
   final class CountingPerformer extends FastChangesPerformer {

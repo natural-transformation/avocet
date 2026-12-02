@@ -222,12 +222,16 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   /** Bytes used by the current baseline. */
   def baselineSize: Int = rhs.limit()
 
+  /** Bytes in the reusable attribute-offset array, excluding its object header. */
+  private[avocet] def retainedAttrIndexBytes: Long = attrIndex.retainedBytes
+
   /**
     * Shrinks the backing buffer to the smallest power of two that holds the
     * baseline twice over (and at least `initialBufferSize`). Allowed between
     * render cycles only, when nothing is under construction. The baseline is
-    * copied; the construction buffer starts empty. Returns true when the
-    * buffer was reallocated.
+    * copied and the construction buffer starts empty when the tape shrinks.
+    * Also releases the attribute index if its storage exceeds the baseline
+    * size. Returns true when the tape was reallocated.
     */
   def trim(): Boolean = {
     if (!lhsStale && !lhsFinalized && (lhs.position() > 0 || hashStack.nonEmpty))
@@ -691,7 +695,7 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
       val isStyleB = readIsStyle(rhs)
       var needToRemove = true
       skipAttrText(rhs)
-      lhs.position(attrIndex.firstPossible(lhs, bNameHash))
+      lhs.position(attrIndex.firstPossible(lhs, bNameHash, rhs))
       while (needToRemove && checkAttr(lhs)) {
         val aXmlNs = lhs.get()
         val aNameHash = lhs.getInt()
@@ -722,9 +726,10 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
       val aValueHash = lhs.getInt()
       val aValueLength = lhs.getInt()
       val aValueOffset = lhs.position()
+      lhs.position(aValueOffset + aValueLength)
       var needToSet = true
       var searching = true
-      rhs.position(attrIndex.firstPossible(rhs, aNameHash))
+      rhs.position(attrIndex.firstPossible(rhs, aNameHash, lhs))
       while (searching && checkAttr(rhs)) {
         val bXmlNs = rhs.get()
         val bNameHash = rhs.getInt()
@@ -743,7 +748,6 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
             regionsEqual(lhs, aValueOffset, aValueLength, rhs, bValueOffset, bValueLength))
         }
       }
-      lhs.position(aValueOffset + aValueLength)
       if (needToSet) {
         if (isStyleA) performer.setStyle(idb, lhs, aNameOffset, aNameLength, aValueOffset, aValueLength)
         else performer.setAttr(idb, XmlNs.fromCode(aXmlNs), lhs, aNameOffset, aNameLength, aValueOffset, aValueLength)
