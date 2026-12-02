@@ -73,10 +73,7 @@ class DiffScenariosBenchmark {
 
   @Benchmark def deepUnchanged(): Int = cycle(deepCtx, performer)(deep(_, 200))
 
-  @Benchmark def manyAttrsOneChange(state: AttributeChangeState): Int = {
-    tick += 1
-    cycle(state.context, performer)(manyAttrs(_, state.attributes, tick % state.attributes))
-  }
+  @Benchmark def manyAttrsOneChange(state: AttributeChangeState): Int = state.rotateEdit(performer)
 
   @Benchmark def longNamesUnchanged(): Int = cycle(longNamesCtx, performer)(longNames(_, nodes))
 
@@ -102,15 +99,23 @@ class DiffScenariosBenchmark {
 /** A separate JMH state keeps the attribute-count parameter specific to this workload. */
 @State(Scope.Thread)
 class AttributeChangeState {
+  import DiffScenariosBenchmark._
+
   @Param(Array("64"))
   var attributes: Int = _
-  var context: DiffRenderContext[Nothing] = _
+  private var context: DiffRenderContext[Nothing] = _
+  private var changed = 0
+  private val renderEdit: RenderContext[Nothing] => Unit = rc => manyAttrs(rc, attributes, changed)
 
   @Setup(Level.Trial)
   def setup(): Unit = {
-    import DiffScenariosBenchmark._
     require(attributes > 0 && attributes <= attrNames.length, s"attributes must be between 1 and ${attrNames.length}")
     context = withBaseline(manyAttrs(_, attributes))
+  }
+
+  def rotateEdit(performer: CountingPerformer): Int = {
+    changed = (changed + 1) % attributes
+    cycle(context, performer)(renderEdit)
   }
 }
 
