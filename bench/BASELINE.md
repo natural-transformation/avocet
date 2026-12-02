@@ -104,3 +104,30 @@ Reading the numbers:
   keep a static template cycle under 2 KB, the same bound as the raw
   context; typed keys, `fragment` and `each` under 512 B. Retained-memory
   figures are in `IMPLEMENTATION-EVIDENCE.md` (M2, T8).
+
+## Attribute lookup comparison (2026-12-02)
+
+`manyAttrsOneChange` renders one element with 64 attributes, rotates the
+edited value, diffs against the previous render and swaps the tapes. After
+the first edit it emits two sets per cycle, one to restore the previous
+value and one to apply the next edit.
+
+| JVM JMH | Mean µs/cycle (±99.9% CI) | Allocated B/cycle |
+| --- | ---: | ---: |
+| Baseline `9c7a9ca` | 27.43 ± 0.27 | 0.19 |
+| Indexed attribute lookup `b5a3550` | 13.49 ± 1.28 | 0.09 |
+
+This workload ran **2.03× faster** (50.8% less elapsed time per cycle).
+Both revisions used the repository flake, Apple M4 Max, macOS 27.2.1,
+Azul JDK 21.0.8 and Scala 3.3.7. Each revision ran separately with three
+forks of five one-second warmups and five one-second measurements.
+
+```bash
+nix develop . --no-write-lock-file --command sbt \
+  'bench/Jmh/run -wi 5 -i 5 -f 3 -w 1 -r 1 -prof gc .*DiffScenariosBenchmark.manyAttrsOneChange'
+```
+
+In a separate Scala.js run under Node, the same render/diff/swap workload
+fell from 188.26 to 52.90 µs/cycle (3.56×). These are medians of nine batches
+of 2,048 cycles after 8,192 warmup cycles. Every measured cycle emitted
+the expected two sets.
