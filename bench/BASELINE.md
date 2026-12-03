@@ -161,3 +161,21 @@ JVM. Repeating the Scala.js check above gave 190.94 → 53.81 µs/cycle
 nix develop . --no-write-lock-file --command sbt \
   'bench/Jmh/run -wi 5 -i 5 -f 3 -w 1 -r 1 -p attributes=4,8,16,64 -prof gc .*DiffScenariosBenchmark.manyAttrsOneChange'
 ```
+
+### Tail-recursive attribute index (2026-12-03)
+
+Compared with PR head `7b7c132`, the index uses tail recursion to probe
+slots, count records and populate the same reusable array. These methods
+first run when the index activates. The render and diff traversal is shared
+by both versions.
+
+| Indexed attributes | JVM before (µs/cycle) | JVM after (µs/cycle) | Node before (µs/cycle) | Node after (µs/cycle) |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 3.424 ± 0.129 | 3.249 ± 0.043 | 15.96 | 15.69 |
+| 64 | 13.032 ± 1.459 | 12.562 ± 0.368 | 53.98 | 53.00 |
+
+JVM means and 99.9% confidence intervals use the attribute-count command
+above with `-p attributes=16,64 -w 600ms -r 600ms`. The Node numbers
+are medians across 18 batches from two runs in opposite revision order.
+At 16 attributes, the individual Node runs measured 16.13 → 15.51 and
+15.68 → 15.86 µs/cycle. Both 64-attribute runs favored the refactor.

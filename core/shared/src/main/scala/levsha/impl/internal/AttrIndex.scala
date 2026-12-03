@@ -2,6 +2,7 @@ package avocet.impl.internal
 
 import java.nio.ByteBuffer
 import java.util.Arrays
+import scala.annotation.tailrec
 
 /** Points each name hash at its first attribute record. The caller still
   * compares the namespace, role and name bytes starting at that position.
@@ -33,33 +34,36 @@ private[impl] final class AttrIndex {
 
   // An attribute always follows an OPEN record, so zero is a free slot.
   private def slot(tape: ByteBuffer, hash: Int): Int = {
-    var i = (hash ^ (hash >>> 16)) & mask
-    while (offsets(i) != 0 && nameHash(tape, offsets(i)) != hash)
-      i = (i + 1) & mask
-    i
+    @tailrec def probe(i: Int): Int = {
+      val record = offsets(i)
+      if (record == 0 || tape.getInt(record + 2) == hash) i
+      else probe((i + 1) & mask)
+    }
+    probe((hash ^ (hash >>> 16)) & mask)
   }
 
   private def build(tape: ByteBuffer): Unit = {
-    var count = 0
-    var pos = start
-    while (tape.get(pos) == Op.OpAttr) {
-      count += 1
-      pos = next(tape, pos)
-    }
-    end = pos // LAST_ATTR also serves as the start of an unsuccessful search.
+    @tailrec def count(pos: Int, entries: Int): Int =
+      if (tape.get(pos) == Op.OpAttr) count(next(tape, pos), entries + 1)
+      else {
+        end = pos // LAST_ATTR terminates an unsuccessful search.
+        entries
+      }
 
-    // Scanning a few attributes costs less than setting up the table.
-    if (count >= MinEntries) {
-      val size = Integer.highestOneBit(count - 1) * 4
+    @tailrec def insert(pos: Int): Unit =
+      if (pos < end) {
+        val i = slot(tape, nameHash(tape, pos))
+        if (offsets(i) == 0) offsets(i) = pos
+        insert(next(tape, pos))
+      }
+
+    val entries = count(start, 0)
+    if (entries >= MinEntries) {
+      val size = Integer.highestOneBit(entries - 1) * 4
       if (offsets.length < size) offsets = new Array[Int](size)
       else Arrays.fill(offsets, 0, size, 0)
       mask = size - 1
-      pos = start
-      while (pos < end) {
-        val i = slot(tape, nameHash(tape, pos))
-        if (offsets(i) == 0) offsets(i) = pos
-        pos = next(tape, pos)
-      }
+      insert(start)
     }
   }
 
