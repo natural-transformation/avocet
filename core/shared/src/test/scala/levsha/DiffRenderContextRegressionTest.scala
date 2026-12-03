@@ -169,6 +169,71 @@ object DiffRenderContextRegressionTest extends TestSuite {
       }
     }
 
+    "large attribute lists" - {
+      def element(attrs: Seq[Document[Nothing]]): Document.Node[Nothing] = Document.Node { rc =>
+        rc.openNode(XmlNs.html, "div")
+        attrs.foreach(_(rc))
+        rc.closeNode("div")
+      }
+
+      def unchangedAttrs(count: Int): Seq[Document.Attr[Nothing]] =
+        (0 until count).map(i => AttrDef(s"data-$i") := i.toString)
+
+      "reordering preserves unchanged values and reports removals before sets" - {
+        val common = unchangedAttrs(64)
+        val before = element(common ++ Seq(
+          AttrDef(nameA) := "new", AttrDef(nameB) := "old", StyleDef("width") @= "1px",
+          AttrDef("width") := "10", AttrDef(XmlNs.xlink, "href") := "same",
+          AttrDef("title") := valueA))
+        val after = element(common.reverse ++ Seq(
+          AttrDef("title") := valueB, AttrDef("href") := "same",
+          AttrDef("width") := "10", AttrDef(nameB) := "new"))
+        assert(runDiff(before, after) == Seq(
+          removeAttr("1", html5, nameA), removeStyle("1", "width"),
+          removeAttr("1", XmlNs.xlink.uri, "href"), setAttr("1", "title", html5, valueB),
+          setAttr("1", "href", html5, "same"), setAttr("1", nameB, html5, "new")))
+      }
+
+      "duplicate names compare to the first baseline value on each sibling" - {
+        val common = unchangedAttrs(64)
+        def duplicate(first: String, second: String) = element(
+          (Seq(AttrDef("title") := first) ++ common) :+ (AttrDef("title") := second))
+        val before = div(duplicate("a", "b"), duplicate("b", "a"))
+        val after = div(duplicate("b", "a"), duplicate("a", "b"))
+        assert(runDiff(before, after) == Seq(
+          setAttr("1_1", "title", html5, "b"), setAttr("1_2", "title", html5, "a")))
+      }
+
+      "thousands of reordered attributes retain a changed tail value" - {
+        val common = unchangedAttrs(2048)
+        val before = element(common :+ (AttrDef("title") := "old"))
+        // The ninth lookup finds the changed value at the end of the indexed baseline.
+        val (leading, remaining) = common.reverse.splitAt(8)
+        val after = element((leading :+ (AttrDef("title") := "new")) ++ remaining)
+        assert(runDiff(before, after) == Seq(setAttr("1", "title", html5, "new")))
+      }
+
+      "an eighth and final lookup leaves the index unallocated" - {
+        import PerfFixtures.{CountingPerformer, cycle, manyAttrs, withBaseline}
+        val rc = withBaseline(manyAttrs(_, 8, 0))
+        val performer = new CountingPerformer
+        def update(count: Int, changed: Int): Int =
+          cycle(rc, performer)(manyAttrs(_, count, changed))
+
+        for (changed <- 1 until 8) {
+          val changes = update(8, changed)
+          assert(changes == 2, rc.retainedAttrIndexBytes == 0)
+        }
+        val shrink = update(7, 0)
+        assert(shrink == 2, rc.retainedAttrIndexBytes == 0)
+        val grow = update(8, 1)
+        assert(grow == 3, rc.retainedAttrIndexBytes == 0)
+
+        val ninth = update(9, 2)
+        assert(ninth == 3, rc.retainedAttrIndexBytes > 0)
+      }
+    }
+
     "D5 limits" - {
       "32767 siblings are accepted and the next one fails before wrapping" - {
         val rc = DiffRenderContext[Nothing]()

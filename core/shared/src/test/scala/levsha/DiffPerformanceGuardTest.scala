@@ -61,19 +61,24 @@ object DiffPerformanceGuardTest extends TestSuite {
       assert(deepTime.toDouble / shallow < 3.5)
     }
 
-    "many attributes: one changed value stays within the documented quadratic bound" - {
+    "many attributes: rotating edits scale linearly for distinct name hashes" - {
       val performer = new CountingPerformer
       val rcSmall = withBaseline(manyAttrs(_, 64))
-      val rcLarge = withBaseline(manyAttrs(_, 256))
-      // Alternate the changed attribute so every cycle sets one value and reverts another.
-      var tick = 0
-      def next(n: Int)(rc: RenderContext[Nothing]): Unit = { tick += 1; manyAttrs(rc, n, 1 + tick % 2) }
-      cycle(rcSmall, performer)(next(64)); cycle(rcLarge, performer)(next(256))
-      val small = timeMin(Runs)(cycle(rcSmall, performer)(next(64)))
-      val large = timeMin(Runs)(cycle(rcLarge, performer)(next(256)))
+      val rcLarge = withBaseline(manyAttrs(_, 512))
+      def batch(rc: DiffRenderContext[Nothing], n: Int): Unit = {
+        var i = 0
+        while (i < 16) {
+          cycle(rc, performer)(manyAttrs(_, n, changed = i % 2))
+          i += 1
+        }
+      }
+      batch(rcSmall, 64)
+      batch(rcLarge, 512)
+      val small = timeMin(Runs)(batch(rcSmall, 64))
+      val large = timeMin(Runs)(batch(rcLarge, 512))
       assert(performer.count == 2)
-      // 4x attributes: quadratic gives 16x, cubic 64x.
-      assert(large.toDouble / small < 40)
+      // Eight times as many attributes costs about 8x with the index and 64x with nested scans.
+      assert(large.toDouble / small < 24)
     }
 
     "growth then shrink: small cycles after a large render cost the same as on a fresh context" - {
