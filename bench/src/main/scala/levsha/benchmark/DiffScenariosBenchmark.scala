@@ -109,7 +109,7 @@ class AttributeChangeState {
 
   @Setup(Level.Trial)
   def setup(): Unit = {
-    require(attributes > 0 && attributes <= attrNames.length, s"attributes must be between 1 and ${attrNames.length}")
+    require(attributes >= 2 && attributes <= attrNames.length, s"attributes must be between 2 and ${attrNames.length}")
     context = withBaseline(manyAttrs(_, attributes))
   }
 

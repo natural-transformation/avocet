@@ -36,7 +36,7 @@ private[impl] final class AttrIndex {
   private def slot(tape: ByteBuffer, hash: Int): Int = {
     @tailrec def probe(i: Int): Int = {
       val record = offsets(i)
-      if (record == 0 || tape.getInt(record + 2) == hash) i
+      if (record == 0 || nameHash(tape, record) == hash) i
       else probe((i + 1) & mask)
     }
     probe((hash ^ (hash >>> 16)) & mask)
