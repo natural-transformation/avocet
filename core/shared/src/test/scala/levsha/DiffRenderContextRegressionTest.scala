@@ -1,6 +1,6 @@
 package avocet
 
-import java.nio.ByteBuffer
+import java.nio.{ByteBuffer, ByteOrder}
 import avocet.impl.DiffRenderContext
 import avocet.impl.DiffRenderContext.DummyChangesPerformer
 import avocet.Change._
@@ -73,6 +73,19 @@ object DiffRenderContextRegressionTest extends TestSuite {
         // Styles may start with a dash (vendor prefixes, custom properties)
         assert(changesFromEmpty(div(StyleDef("--x") @= "1")).length == 2)
       }
+      "reused names are only valid for the kind that passed validation" - {
+        val rc = DiffRenderContext[Nothing]()
+        val name = "--custom"
+        rc.openNode(XmlNs.html, "div")
+        rc.setStyle(name, "a")
+        rc.setStyle(name, "b")
+        expectCode(RenderException.Code.InvalidName)(rc.setAttr(XmlNs.html, name, "c"))
+        expectCode(RenderException.Code.InvalidName)(rc.openNode(XmlNs.html, name))
+        // Failed validation must never prime the next lookup.
+        expectCode(RenderException.Code.InvalidName)(rc.openNode(XmlNs.html, name))
+        rc.closeNode("div")
+        rc.finalizeDocument()
+      }
     }
 
     "D2 same-name attribute and style" - {
@@ -122,6 +135,22 @@ object DiffRenderContextRegressionTest extends TestSuite {
       "colliding texts are updated" - {
         val changes = runDiff(div(valueA), div(valueB))
         assert(changes == Seq(createText("1_1", valueB)))
+      }
+      "exact comparisons include the last UTF-16 unit at unaligned offsets" - {
+        // Change just the last character of a saved text record while leaving
+        // its hash intact. Three code units exercise the partial-word tail.
+        val original = DiffRenderContext[Nothing]()
+        original.addTextNode("abc")
+        original.finalizeDocument()
+        original.swap()
+        val snapshot = original.save()
+        snapshot.putChar(snapshot.limit() - 2, 'd')
+        val rc = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
+        rc.addTextNode("abc")
+        rc.finalizeDocument()
+        val performer = new DiffTestChangesPerformer
+        rc.diff(performer)
+        assert(performer.result == Seq(createText("1", "abc")))
       }
       "colliding attribute names are different attributes" - {
         val changes = runDiff(div(AttrDef(nameA) := "1"), div(AttrDef(nameB) := "1"))
@@ -355,6 +384,48 @@ object DiffRenderContextRegressionTest extends TestSuite {
     }
 
     "save and restore" - {
+      "restore refreshes the sum before diffing unchanged duplicate attributes" - {
+        val doc = div(clazz := "a", clazz := "b", clazz := "a")
+        val original = DiffRenderContext[Nothing]()
+        doc(original)
+        original.finalizeDocument()
+        original.swap()
+        val snapshot = original.save()
+        val sumOffset = 16 + 1 // v2 header, OPEN
+        val stale = ~snapshot.getInt(sumOffset)
+        snapshot.putInt(sumOffset, stale)
+        val restored = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
+        doc(restored)
+        restored.finalizeDocument()
+        val performer = new DiffTestChangesPerformer
+        restored.diff(performer)
+        assert(performer.result.isEmpty, snapshot.getInt(sumOffset) == stale)
+      }
+
+      "v2 baselines with byte-wise subtree sums still produce exact changes" - {
+        // Saved on 9c7a9ca after rendering div(class="item", p("s121742")) and swapping.
+        // The v2 format only supports restoration in the same native byte order.
+        val hex = "41564354020000000000000066000000018e100d696500000000918401000600640069007600" +
+          "030078a9a5050a0063006c00610073007300004c7d0585080000006900740065006d0005013f2d" +
+          "00472a00000000700000000200700005044ced582e0e00000073003100320031003700340032000202"
+        val bytes = Array.tabulate(hex.length / 2)(i => Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16).toByte)
+        val buffer = ByteBuffer.wrap(bytes)
+        if (ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN) {
+          def diff(text: String): Seq[Change] = {
+            val rc = DiffRenderContext[Nothing](savedBuffer = Some(buffer))
+            div(clazz := "item", p(text))(rc)
+            rc.finalizeDocument()
+            val performer = new DiffTestChangesPerformer
+            rc.diff(performer)
+            performer.result
+          }
+          assert(diff("s121742").isEmpty)
+          assert(diff("s143709") == Seq(createText("1_1_1", "s143709")))
+        } else {
+          expectCode(RenderException.Code.InvalidSavedBuffer)(DiffRenderContext[Nothing](savedBuffer = Some(buffer)))
+        }
+      }
+
       def saved(): ByteBuffer = {
         val rc = DiffRenderContext[Nothing]()
         div(clazz := "a", span("x"))(rc)

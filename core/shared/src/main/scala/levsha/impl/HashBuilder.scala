@@ -1,6 +1,6 @@
 package avocet.impl
 
-import java.nio.{ByteBuffer}
+import java.nio.ByteBuffer
 import avocet.RenderException
 import scala.util.hashing.MurmurHash3
 
@@ -23,25 +23,13 @@ class HashBuilder(private val posStack: Stack = new Stack(),
     lastOpenPos = pos + 8
   }
 
-  def hashAttrs(target: ByteBuffer) = if (posStack.nonEmpty) {
-    val nodeStart = posStack.peek
-    val attrsEnd = target.position()
-    val size = attrsEnd - lastOpenPos
-    // Hash content of the last tag
-    var i = lastOpenPos
-    var hash = target.getInt(nodeStart)
-    while (i < attrsEnd) {
-      hash = MurmurHash3.mix(hash, target.get(i) & 0xFF)
-      i = i + 1
-    }
-    target.putInt(nodeStart, hash)
-  }
+  // Keep the byte-oriented API for existing callers. The tape writer uses
+  // mix instead, as it already has the hashes of every name and value.
+  def hashAttrs(target: ByteBuffer): Unit = hashText(target, lastOpenPos)
 
-  def hashText(target: ByteBuffer, textStart: Int) = if (posStack.nonEmpty) {
+  def hashText(target: ByteBuffer, textStart: Int): Unit = if (posStack.nonEmpty) {
     val nodeStart = posStack.peek
     val textEnd = target.position()
-    val size = textEnd - lastOpenPos
-    // Hash content of the last tag
     var i = textStart
     var hash = target.getInt(nodeStart)
     while (i < textEnd) {
@@ -51,22 +39,21 @@ class HashBuilder(private val posStack: Stack = new Stack(),
     target.putInt(nodeStart, hash)
   }
 
-  def close(target: ByteBuffer) = {
+  /** Fold a field or completed child into its enclosing element, if any. */
+  private[impl] def mix(target: ByteBuffer, hash: Int): Unit = if (posStack.nonEmpty) {
+    val parent = posStack.peek
+    target.putInt(parent, MurmurHash3.mix(target.getInt(parent), hash))
+  }
+
+  def close(target: ByteBuffer): Unit = {
     val nodeStartPos = posStack.pop()
     val nodeEndPos = target.position()
     val size = nodeEndPos - lastOpenPos
-    // Hash content of the last tag
-    var hash = target.getInt(nodeStartPos)
-    // Save current hash to target
-    hash = MurmurHash3.finalizeHash(hash, size)
+    val hash = MurmurHash3.finalizeHash(target.getInt(nodeStartPos), size)
     target.putInt(nodeStartPos, hash)
     // Length of the node relative to its `sum` field (position independent)
     target.putInt(nodeStartPos + 4, nodeEndPos - nodeStartPos)
-    // Updated proper node hash
-    if (posStack.nonEmpty) {
-      val properHash = target.getInt(posStack.peek)
-      target.putInt(posStack.peek, MurmurHash3.mix(properHash, hash))
-    }
+    mix(target, hash)
   }
 
   /** Number of currently open nodes. */

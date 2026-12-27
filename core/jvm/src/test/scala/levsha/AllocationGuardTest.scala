@@ -40,6 +40,33 @@ object AllocationGuardTest extends TestSuite {
       val bytes = minOver(5, 100) { cycle(rc, performer)(wide(_, n, changed = k % n)); k += 1 }
       assert(bytes < 1024)
     }
+    "changing every text does not allocate per child" - {
+      for (n <- Seq(20, 200, 2000)) {
+        val rc = DiffRenderContext[Nothing]()
+        val performer = new CountingPerformer
+        var flip = false
+        def once(): Unit = {
+          flip = !flip
+          val text = if (flip) HashCollisionFixtures.valueA else HashCollisionFixtures.valueB
+          rc.openNode(XmlNs.html, "div")
+          var i = 0
+          while (i < n) {
+            rc.openNode(XmlNs.html, "p")
+            rc.addTextNode(text)
+            rc.closeNode("p")
+            i += 1
+          }
+          rc.closeNode("div")
+          rc.finalizeDocument()
+          performer.count = 0
+          rc.diff(performer)
+          rc.swap()
+        }
+        (0 until 500).foreach(_ => once())
+        val bytes = minOver(5, 100)(once())
+        assert(performer.count == n, bytes < 256)
+      }
+    }
     "optimized DSL: a static template cycle allocates less than 2 KB" - {
       val template = optimize {
         div(clazz := "page", width @= "100px",

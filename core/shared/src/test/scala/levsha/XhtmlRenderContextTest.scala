@@ -38,6 +38,18 @@ object XhtmlRenderContextTest extends TestSuite {
       val result = rc.mkString
       assert(result == "<input value=\"project=&quot;PRJ&quot;\"></input>")
     }
+    test("escaping preserves Unicode spans between adjacent and boundary entities") - {
+      val raw = "<&猫'🐦\">&"
+      val escaped = "&lt;&amp;猫'🐦&quot;&gt;&amp;"
+      val doc = div(color @= raw, title := raw, raw)
+      val expected = s"""<div style="color:$escaped;" title="$escaped">$escaped</div>"""
+      assert(xhtml(doc) == expected, html5(doc) == expected)
+    }
+    test("escaping preserves empty values, plain text and the suffix after an entity") - {
+      val doc = div(title := "", "", span("plain 🐦"), "x&y🐦")
+      val expected = """<div title=""><span>plain 🐦</span>x&amp;y🐦</div>"""
+      assert(xhtml(doc) == expected, html5(doc) == expected)
+    }
 
     // D1: style data must stay inside the quoted style attribute.
     val styleProbe = div(
@@ -60,6 +72,16 @@ object XhtmlRenderContextTest extends TestSuite {
     test("HTML5 void element with styles and attributes") - {
       val result = html5(input(color @= "a\"b", value := "v"))
       assert(result == "<input style=\"color:a&quot;b;\" value=\"v\"/>")
+    }
+    test("HTML5 keeps the existing case-sensitive self-closing set") - {
+      for (tag <- Seq("area", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"))
+        assert(html5(TagDef(tag)()) == s"<$tag/>")
+      assert(html5(TagDef("BR")()) == "<BR></BR>", html5(TagDef("base")()) == "<base></base>")
+    }
+    test("custom line breaks and indentation survive escaped text") - {
+      val rc = new Html5RenderContext[Nothing](TextPrettyPrintingConfig('.', 2, "\r\n", enableAutoIndent = true))
+      div(span("a&b"))(rc)
+      assert(rc.mkString == "<div>\r\n..<span>\r\n....a&amp;b\r\n..</span>\r\n</div>\r\n")
     }
     test("ordinary styles still work") - {
       val result = xhtml(div(backgroundColor @= "black", width @= "10px", clazz := "x", span("y")))
