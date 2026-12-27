@@ -62,8 +62,11 @@ println(html)
 
 #### Benchmarks
 
-Benchmarks show that Avocet is really fast. Unlike Twirl,
-Avocet's performance does not depend on template complexity.
+The [rendering experiment log](bench/EXPERIMENTS.md) compares JVM throughput and
+allocation before and after the renderer optimizations. It covers the raw
+interpreter, HTML serialization and an optimized task-list template.
+
+The earlier cross-engine benchmark below measures three small static templates.
 
 | Test                  | Engine        | Ops/s          |
 | --------------------- |:--------------| --------------:|
