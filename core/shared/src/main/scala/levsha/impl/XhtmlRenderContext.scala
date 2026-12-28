@@ -47,6 +47,9 @@ class XhtmlRenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig) ext
   private[impl] var lastOp: Int = OpClose
   private[impl] var indentation: Int = 0
 
+  private[impl] def addLineBreak(): Unit =
+    if (prettyPrinting.lineBreak ne "") builder.append(prettyPrinting.lineBreak)
+
   private[impl] def addIndentation(): Unit =
     if (prettyPrinting.enableAutoIndent) {
       var i = 0
@@ -76,7 +79,7 @@ class XhtmlRenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig) ext
         builder.append('"')
       }
       builder.append('>')
-      builder.append(prettyPrinting.lineBreak)
+      addLineBreak()
     }
   }
 
@@ -89,11 +92,10 @@ class XhtmlRenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig) ext
     } else {
       addIndentation()
     }
-    builder.append('<')
-    builder.append('/')
+    builder.append("</")
     builder.append(name)
     builder.append('>')
-    builder.append(prettyPrinting.lineBreak)
+    addLineBreak()
     lastOp = OpClose
   }
 
@@ -106,9 +108,8 @@ class XhtmlRenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig) ext
     }
     builder.append(' ')
     builder.append(name)
-    builder.append('=')
-    builder.append('"')
-    builder.append(xmlEscape(value))
+    builder.append("=\"")
+    appendEscaped(value)
     builder.append('"')
     lastOp = OpAttr
   }
@@ -123,31 +124,39 @@ class XhtmlRenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig) ext
     builder.append(name)
     builder.append(":")
     // The value lives inside the quoted style attribute, so it needs the same encoding as any attribute value.
-    builder.append(xmlEscape(value))
+    appendEscaped(value)
     builder.append(";")
     lastOp = OpStyle
   }
 
-  private def xmlEscape(s: String) = {
-    val possibleSize = (1.1 * s.length).toInt
-    val sb = new mutable.StringBuilder(possibleSize)
-    s.foreach { c =>
-      (c: @switch) match {
-        case '<' => sb.append("&lt;")
-        case '>' => sb.append("&gt;")
-        case '"' => sb.append("&quot;")
-        case '&' => sb.append("&amp;")
-        case _   => sb.append(c)
+  // Copy unchanged spans directly into the output without allocating substrings.
+  private def appendEscaped(s: String): Unit = {
+    var start = 0
+    var i = 0
+    while (i < s.length) {
+      val entity = (s.charAt(i): @switch) match {
+        case '<' => "&lt;"
+        case '>' => "&gt;"
+        case '"' => "&quot;"
+        case '&' => "&amp;"
+        case _   => null
       }
+      if (entity != null) {
+        if (start < i) builder.underlying.append(s, start, i)
+        builder.append(entity)
+        start = i + 1
+      }
+      i += 1
     }
-    sb.result()
+    if (start == 0) builder.append(s)
+    else if (start < s.length) builder.underlying.append(s, start, s.length)
   }
 
   def addTextNode(text: String): Unit = {
     beforeOpenNode()
     addIndentation()
-    builder.append(xmlEscape(text))
-    builder.append(prettyPrinting.lineBreak)
+    appendEscaped(text)
+    addLineBreak()
     lastOp = OpText
   }
 

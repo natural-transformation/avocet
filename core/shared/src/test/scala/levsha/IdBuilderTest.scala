@@ -58,6 +58,25 @@ object IdBuilderTest extends utest.TestSuite {
         val res = counter.mkString
         assert(res == "0_0")
       }
+      test("temporary parent lookup keeps children and reset clears even hidden levels") - {
+        val counter = IdBuilder()
+        counter.incId()
+        counter.incLevel()
+        counter.incId()
+        counter.incId()
+        val snapshot = counter.mkArray
+        val parent = new scala.collection.mutable.StringBuilder()
+        counter.mkStringParent(parent)
+        assert(parent.result() == "1", counter.mkString('/') == "1/2")
+        counter.decLevelTmp()
+        assert(counter.mkArray.sameElements(Array[Short](1)))
+        counter.incLevel()
+        assert(counter.mkString == "1_2")
+        counter.decLevelTmp()
+        counter.reset()
+        counter.incLevel()
+        assert(counter.mkString == "0_0", snapshot.sameElements(Array[Short](1, 2)))
+      }
     }
   }
 }

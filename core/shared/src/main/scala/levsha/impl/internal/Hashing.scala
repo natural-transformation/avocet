@@ -32,4 +32,10 @@ private[avocet] object Hashing {
 
   /** Hash of a text node or attribute/style value. */
   def valueHash(value: String): Int = MurmurHash3.stringHash(value)
+
+  /** Subtree sums use the same fields when writing a new tape and restoring a v2 snapshot. */
+  def initialSum(xmlNs: Int, nameHash: Int): Int = MurmurHash3.mix(xmlNs, nameHash)
+
+  def attrHash(xmlNs: Int, isStyle: Int, nameHash: Int, valueHash: Int): Int =
+    MurmurHash3.mix(MurmurHash3.mix((xmlNs << 1) | isStyle, nameHash), valueHash)
 }

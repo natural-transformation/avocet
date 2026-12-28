@@ -20,7 +20,7 @@ import java.nio.{ByteBuffer, ByteOrder}
 import avocet._
 import avocet.impl.DiffRenderContext._
 import avocet.impl.internal.Op._
-import avocet.impl.internal.{AttrIndex, Hashing, NameValidator, StringHelper, TapeValidator}
+import avocet.impl.internal.{AttrIndex, Hashing, NameValidator, StringHelper, TapeComparison, TapeValidator}
 
 import scala.annotation.switch
 
@@ -64,6 +64,10 @@ Node lengths are relative, so equal subtrees are byte-identical wherever they
 are stored. Hashes are fast rejection tests only: every equality decision is
 confirmed by comparing the encoded bytes.
 
+The subtree sum combines existing field hashes as we write. Older v2
+snapshots used a byte-wise sum. Restore refreshes the sums during validation;
+the field hashes and record layout are unchanged.
+
 Lifecycle
 
   render ops -> finalizeDocument() -> diff(performer) -> swap() -> [reset()] -> render ops ...
@@ -95,6 +99,18 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   private val attrIndex = new AttrIndex
   private var attrsOpened = false
 
+  // Validate names before state checks to preserve error precedence. Cache
+  // only after a successful write, since preparing a stale tape clears names.
+  private var lastTag: String = _
+  private var lastAttr: String = _
+  private var lastStyle: String = _
+
+  private def clearNames(): Unit = {
+    lastTag = null
+    lastAttr = null
+    lastStyle = null
+  }
+
   // Lifecycle flags (see the format comment above).
   private var lhsFinalized = false
   private var rhsFinalized = true
@@ -111,7 +127,8 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   else resizeBuffer(0)
 
   def openNode(xmlns: XmlNs, name: String): Unit = {
-    NameValidator.checkTagName(name)
+    if (name == null || (name ne lastTag))
+      NameValidator.checkTagName(name)
     ensureWritable()
     closeAttrs()
     requestResize(OpOpenSize + name.length * 2)
@@ -120,13 +137,15 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
     idb.incId()
     idb.incLevel()
     attrsOpened = true
+    val nameHash = Hashing.nameHash(name)
     lhs.put(OpOpen.toByte)
     hashStack.open(lhs)
-    lhs.putInt(0) // sum
+    lhs.putInt(Hashing.initialSum(xmlns.code, nameHash))
     lhs.putInt(0) // length
     lhs.put(xmlns.code)
-    lhs.putInt(Hashing.nameHash(name))
+    lhs.putInt(nameHash)
     StringHelper.putToBuffer(lhs, name, false)
+    if (name ne lastTag) lastTag = name
   }
 
   def closeNode(name: String): Unit = {
@@ -141,20 +160,31 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   }
 
   private def setAttrOrStyle(xmlNs: Byte, name: String, value: String, isStyle: Byte): Unit = {
-    if (isStyle == 1) NameValidator.checkStyleName(name)
-    else NameValidator.checkAttrName(name)
+    val previousName = if (isStyle == 1) lastStyle else lastAttr
+    val nameChanged = name == null || (name ne previousName)
+    if (nameChanged) {
+      if (isStyle == 1) NameValidator.checkStyleName(name)
+      else NameValidator.checkAttrName(name)
+    }
     checkValueLength(value, "attribute value")
     ensureWritable()
     if (!attrsOpened)
       throw RenderException.invalidState("setAttr/setStyle is only allowed directly after openNode")
     requestResize(OpAttrSize + name.length * 2 + value.length * 2)
+    val nameHash = Hashing.nameHash(name)
+    val valueHash = Hashing.valueHash(value)
     lhs.put(OpAttr.toByte)
     lhs.put(xmlNs)
-    lhs.putInt(Hashing.nameHash(name))
+    lhs.putInt(nameHash)
     StringHelper.putToBuffer(lhs, name, false)
     lhs.put(isStyle)
-    lhs.putInt(Hashing.valueHash(value))
+    lhs.putInt(valueHash)
     StringHelper.putToBuffer(lhs, value, true)
+    hashStack.mix(lhs, Hashing.attrHash(xmlNs, isStyle, nameHash, valueHash))
+    if (nameChanged) {
+      if (isStyle == 1) lastStyle = name
+      else lastAttr = name
+    }
   }
 
   def setAttr(xmlNs: XmlNs, name: String, value: String): Unit =
@@ -169,11 +199,11 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
     closeAttrs()
     requestResize(OpTextSize + text.length * 2)
     idb.incId()
-    val p = lhs.position()
+    val hash = Hashing.valueHash(text)
     lhs.put(OpText.toByte)
-    lhs.putInt(Hashing.valueHash(text)) // string hash
+    lhs.putInt(hash)
     StringHelper.putToBuffer(lhs, text, true)
-    hashStack.hashText(lhs, p)
+    hashStack.mix(lhs, hash)
   }
 
   def addMisc(misc: M): Unit = {
@@ -269,6 +299,7 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   def reset(): Unit = prepareLhs()
 
   private def prepareLhs(): Unit = {
+    clearNames()
     lhs.clear()
     idb.reset()
     hashStack.clear()
@@ -374,8 +405,8 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
     src.limit(src.position() + rhsLen)
     rhs.put(src)
 
-    TapeValidator.validate(lhs, 0, lhsLen, MaxDepth, NameValidator.MaxNameLength * 2)
-    TapeValidator.validate(rhs, 0, rhsLen, MaxDepth, NameValidator.MaxNameLength * 2)
+    TapeValidator.validateAndRehash(lhs, 0, lhsLen, MaxDepth, NameValidator.MaxNameLength * 2, hashStack)
+    TapeValidator.validateAndRehash(rhs, 0, rhsLen, MaxDepth, NameValidator.MaxNameLength * 2, hashStack)
 
     lhs.position(0)
     if (finalizedFlag == 1) lhs.limit(lhsLen) else lhs.limit(half)
@@ -392,6 +423,7 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
       throw RenderException.invalidState("document already finalized")
     if (hashStack.nonEmpty)
       throw RenderException.invalidState(s"finalizeDocument() with ${hashStack.depth} unclosed node(s)")
+    clearNames()
     lhs.flip()
     idb.reset()
     lhsFinalized = true
@@ -472,17 +504,16 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
         }
       } else if (opA == OpText && opB == OpText) {
         idb.incId()
-        if (!compareTexts()) {
-          skipText(rhs)
-          lhs.getInt // hash
-          val textLength = lhs.getInt()
-          val textOffset = lhs.position()
-          lhs.position(textOffset + textLength)
-          performer.createText(idb, lhs, textOffset, textLength)
-        } else {
-          skipText(lhs)
-          skipText(rhs)
-        }
+        val aHash = lhs.getInt()
+        val aLength = lhs.getInt()
+        val aOffset = lhs.position()
+        val bHash = rhs.getInt()
+        val bLength = rhs.getInt()
+        val bOffset = rhs.position()
+        lhs.position(aOffset + aLength)
+        rhs.position(bOffset + bLength)
+        if (aHash != bHash || !regionsEqual(lhs, aOffset, aLength, rhs, bOffset, bLength))
+          performer.createText(idb, lhs, aOffset, aLength)
       } else if (opA == OpText && opB == OpOpen) {
         lhs.getInt // hash
         val aTextLength = lhs.getInt()
@@ -524,6 +555,10 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
 
   def currentId: Id = idb.mkId
 
+  /** Test seam for name retention across failed writes and render cycles. */
+  private[avocet] def retainsName(name: String): Boolean =
+    name != null && ((name eq lastTag) || (name eq lastAttr) || (name eq lastStyle))
+
   /** Test seam: content hash of the first root node of the finalized document. Read-only. */
   private[avocet] def finalizedRootSum: Int = {
     if (!lhsFinalized) throw RenderException.invalidState("document is not finalized")
@@ -546,7 +581,6 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
 
   private def closeAttrs(): Unit = {
     if (attrsOpened) {
-      hashStack.hashAttrs(lhs)
       attrsOpened = false
       requestResize(OpSize)
       lhs.put(OpLastAttr.toByte)
@@ -661,18 +695,8 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   }
 
   /** Exact comparison of two encoded regions. */
-  private def regionsEqual(a: ByteBuffer, aOffset: Int, aLength: Int, b: ByteBuffer, bOffset: Int, bLength: Int): Boolean = {
-    if (aLength != bLength) false
-    else {
-      var i = 0
-      var equal = true
-      while (equal && i < aLength) {
-        equal = a.get(aOffset + i) == b.get(bOffset + i)
-        i += 1
-      }
-      equal
-    }
-  }
+  private def regionsEqual(a: ByteBuffer, aOffset: Int, aLength: Int, b: ByteBuffer, bOffset: Int, bLength: Int): Boolean =
+    aLength == bLength && TapeComparison.equal(a, aOffset, b, bOffset, aLength)
 
   /** Reads an attribute header on `x` and returns the name offset; the cursor stops after `isStyle`. */
   private def sameAttrName(aXmlNs: Byte, aNameHash: Int, aNameOffset: Int, aNameLength: Int, aIsStyle: Boolean,
@@ -683,6 +707,11 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   private def compareAttrs(performer: FastChangesPerformer): Unit = {
     val startPosA = lhs.position()
     val startPosB = rhs.position()
+    if (lhs.get(startPosA) == OpLastAttr && rhs.get(startPosB) == OpLastAttr) {
+      lhs.position(startPosA + 1)
+      rhs.position(startPosB + 1)
+      return
+    }
     // Check the attrs were removed
     attrIndex.reset(startPosA)
     while (checkAttr(rhs)) {
@@ -754,20 +783,6 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
       }
     }
     rhs.position(endPosB)
-  }
-
-  /** Exact text comparison; cursors are left at the TEXT hash field. */
-  private def compareTexts(): Boolean = {
-    val startPosA = lhs.position()
-    val startPosB = rhs.position()
-    val aHash = lhs.getInt()
-    val aLength = lhs.getInt()
-    val bHash = rhs.getInt()
-    val bLength = rhs.getInt()
-    val equal = aHash == bHash && regionsEqual(lhs, lhs.position(), aLength, rhs, rhs.position(), bLength)
-    lhs.position(startPosA)
-    rhs.position(startPosB)
-    equal
   }
 
   /* Check write to lhs is available */

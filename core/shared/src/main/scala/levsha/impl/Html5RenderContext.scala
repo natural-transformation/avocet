@@ -30,7 +30,7 @@ class Html5RenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig)
   override def closeNode(name: String): Unit = {
     indentation -= 1
 
-    val selfClosing = SelfClosingTags.contains(name)
+    val selfClosing = isSelfClosing(name)
 
     if (!selfClosing && (lastOp == OpAttr || lastOp == OpOpen)) {
       builder.append('>')
@@ -41,16 +41,14 @@ class Html5RenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig)
     }
 
     if (selfClosing) {
-      builder.append('/')
-      builder.append('>')
+      builder.append("/>")
     } else {
-      builder.append('<')
-      builder.append('/')
+      builder.append("</")
       builder.append(name)
       builder.append('>')
     }
 
-    builder.append(prettyPrinting.lineBreak)
+    addLineBreak()
     lastOp = OpClose
   }
 
@@ -58,21 +56,9 @@ class Html5RenderContext[MiscType](prettyPrinting: TextPrettyPrintingConfig)
 
 private[impl] object Html5RenderContext {
 
-  private val SelfClosingTags: Set[String] =
-    Set(
-      "area",
-      "br",
-      "col",
-      "embed",
-      "hr",
-      "img",
-      "input",
-      "link",
-      "meta",
-      "param",
-      "source",
-      "track",
-      "wbr"
-    )
-
+  private def isSelfClosing(name: String): Boolean = name match {
+    case "area" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" |
+         "param" | "source" | "track" | "wbr" => true
+    case _ => false
+  }
 }

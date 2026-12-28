@@ -78,17 +78,23 @@ object PerfFixtures {
     performer.count
   }
 
-  /** Smallest wall-clock time of `runs` executions, in nanoseconds. */
-  def timeMin(runs: Int)(body: => Unit): Long = {
-    var best = Long.MaxValue
+  /** Best time in nanoseconds for each side of an alternating comparison.
+    * Interleaving reduces the chance that a JIT stall affects every sample
+    * of just one side while other suites compile.
+    */
+  def timeMinPair(runs: Int)(a: => Unit)(b: => Unit): (Long, Long) = {
+    var bestA, bestB = Long.MaxValue
     var i = 0
     while (i < runs) {
       val start = System.nanoTime()
-      body
-      val elapsed = System.nanoTime() - start
-      if (elapsed < best) best = elapsed
+      a
+      val middle = System.nanoTime()
+      b
+      val end = System.nanoTime()
+      bestA = math.min(bestA, middle - start)
+      bestB = math.min(bestB, end - middle)
       i += 1
     }
-    best
+    (bestA, bestB)
   }
 }

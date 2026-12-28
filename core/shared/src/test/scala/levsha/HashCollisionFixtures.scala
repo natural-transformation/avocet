@@ -18,14 +18,19 @@ object HashCollisionFixtures {
   val valueA = "t86388"
   val valueB = "t118091"
 
-  /** Text children whose `div(text)` subtrees have equal content hashes (found by an offline search over `s0`, `s1`, ...). */
-  val subtreeTextA = "s121742"
-  val subtreeTextB = "s143709"
+  /** Equal-length texts with the same value hash, hence also the same
+    * subtree sum in `div(text)`. Length cannot short-circuit either check.
+    */
+  val subtreeTextA = "item-117924"
+  val subtreeTextB = "item-195983"
 
   def assertStillCollide(): Unit = {
     assert(nameA != nameB && Hashing.nameHash(nameA) == Hashing.nameHash(nameB),
       "name collision fixture no longer collides")
     assert(valueA != valueB && Hashing.valueHash(valueA) == Hashing.valueHash(valueB),
       "value collision fixture no longer collides")
+    assert(subtreeTextA != subtreeTextB && subtreeTextA.length == subtreeTextB.length &&
+      Hashing.valueHash(subtreeTextA) == Hashing.valueHash(subtreeTextB),
+      "equal-length value collision fixture no longer collides")
   }
 }

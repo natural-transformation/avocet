@@ -1,5 +1,9 @@
 # Benchmark baseline
 
+For the subsequent rendering optimizations, see the [before/after measurements,
+rejected experiments and reproduction commands](EXPERIMENTS.md). The frozen
+M2 measurements below remain the historical reference.
+
 Recorded 2026-11-06 on the repaired M1 engine (working tree over commit
 `baeeea2`), Apple M4 Max, 128 GiB, macOS Darwin 27.0.0, JDK 21.0.8 (Azul),
 Scala 3.3.7, sbt 1.10.7, repository flake. Short run (1 fork, 2 warm-up and 3

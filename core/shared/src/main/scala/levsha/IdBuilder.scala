@@ -16,7 +16,6 @@
 
 package avocet
 
-import java.nio.ShortBuffer
 import scala.collection.mutable
 
 /**
@@ -46,11 +45,8 @@ final class IdBuilder(maxLevel: Int) extends FastId {
     throw RenderException.invalidArgument(s"maxLevel must be positive, got $maxLevel")
 
   private var level = 1
-  private val buffer = ShortBuffer.allocate(maxLevel)
+  private val buffer = new Array[Short](maxLevel)
   private def index = level - 1
-
-  // Initial limit
-  buffer.limit(level)
 
   /** Throws when one more level would exceed `maxLevel`. Call it before `incId()` when both must succeed together. */
   def ensureCanDescend(): Unit =
@@ -60,54 +56,41 @@ final class IdBuilder(maxLevel: Int) extends FastId {
   def incLevel(): Unit = {
     ensureCanDescend()
     level += 1
-    buffer.limit(level)
   }
 
   /** Just decreases level */
   def decLevelTmp(): Unit = {
     ensureHasParent()
     level -= 1
-    buffer.limit(level)
   }
 
   /** Resets current id and decreases level */
   def decLevel(): Unit = {
     ensureHasParent()
-    buffer.put(index, 0.toShort)
+    buffer(index) = 0
     level -= 1
-    buffer.limit(level)
   }
 
   def incId(): Unit = {
-    val current = buffer.get(index)
+    val current = buffer(index)
     if (current >= MaxSiblings)
       throw RenderException.limit(s"more than $MaxSiblings siblings at level $level")
-    buffer.put(index, (current + 1).toShort)
+    buffer(index) = (current + 1).toShort
   }
 
   def decId(): Unit = {
-    val updated = buffer.get(index) - 1
-    buffer.put(index, updated.toShort)
+    buffer(index) = (buffer(index) - 1).toShort
   }
 
   def getLevel: Int = level
 
-  def mkArray: Array[Short] = {
-    val clone = new Array[Short](buffer.limit)
-    buffer.rewind()
-    var i = 0
-    while (buffer.hasRemaining) {
-      clone(i) = buffer.get()
-      i += 1
-    }
-    clone
-  }
+  def mkArray: Array[Short] = java.util.Arrays.copyOf(buffer, level)
 
   def mkString: String = mkString(Id.DefaultSeparator)
 
   def mkString(sep: Char): String = {
     val sb = new mutable.StringBuilder()
-    mkStringLevel(sb, sep, buffer.limit())
+    mkStringLevel(sb, sep, level)
     sb.result()
   }
 
@@ -132,24 +115,19 @@ final class IdBuilder(maxLevel: Int) extends FastId {
       throw RenderException.invalidState("id level underflow: no parent level")
 
   private def mkStringLevel(sb: mutable.StringBuilder, sep: Char, l: Int): Unit = {
-    buffer.rewind()
-    var continue = true
-    while (continue) {
-      sb.append(buffer.get())
-      if (buffer.position() >= l) {
-        buffer.position(buffer.limit())
-        continue = false
-      } else sb.append(sep)
+    sb.append(buffer(0))
+    var i = 1
+    while (i < l) {
+      sb.append(sep)
+      sb.append(buffer(i))
+      i += 1
     }
   }
 
   def mkId: Id = new Id(mkArray)
 
   def reset(): Unit = {
-    buffer.clear()
-    while (buffer.hasRemaining) buffer.put(0.toShort)
+    java.util.Arrays.fill(buffer, 0.toShort)
     level = 1
-    buffer.rewind()
-    buffer.limit(level)
   }
 }

@@ -18,6 +18,7 @@ package avocet.impl.internal
 
 import java.nio.ByteBuffer
 import avocet.RenderException
+import avocet.impl.HashBuilder
 import avocet.impl.internal.Op._
 
 /**
@@ -33,13 +34,15 @@ import avocet.impl.internal.Op._
   * text     := TEXT hash length value
   * }}}
   *
-  * Hashes are not recomputed: a wrong hash can only cost an unnecessary
-  * exact comparison or an unnecessary create, never wrong output.
+  * The stored field hashes are unchanged across v2 writers. Rebuild subtree
+  * sums from them so an identical tree can still be skipped on the first
+  * diff after restoring an older snapshot, even with duplicate attributes.
   */
 private[impl] object TapeValidator {
 
-  /** Validates `buffer` in `[start, end)`. Throws [[RenderException]] with a bounded message. */
-  def validate(buffer: ByteBuffer, start: Int, end: Int, maxDepth: Int, maxNameBytes: Int): Unit = {
+  /** Walks the context's private copy in `[start, end)`, updating its cursor and sums. */
+  def validateAndRehash(buffer: ByteBuffer, start: Int, end: Int, maxDepth: Int, maxNameBytes: Int,
+                        sums: HashBuilder): Unit = {
     val ends = new Array[Int](maxDepth)
     var depth = 0
     var pos = start
@@ -92,8 +95,11 @@ private[impl] object TapeValidator {
           ends(depth) = nodeStart + length
           depth += 1
           pos += 8
-          readXmlNs()
+          val xmlNs = readXmlNs()
           need(4) // name hash
+          buffer.position(nodeStart)
+          sums.open(buffer)
+          buffer.putInt(nodeStart, Hashing.initialSum(xmlNs, buffer.getInt(pos)))
           pos += 4
           readNameLength()
           expectAttrs = true
@@ -101,6 +107,7 @@ private[impl] object TapeValidator {
           if (!expectAttrs) fail("attribute outside of attribute list")
           val xmlNs = readXmlNs()
           need(4) // name hash
+          val nameHash = buffer.getInt(pos)
           pos += 4
           readNameLength()
           need(1)
@@ -109,6 +116,7 @@ private[impl] object TapeValidator {
           if (isStyle != 0 && isStyle != 1) fail("invalid style flag")
           if (isStyle == 1 && xmlNs != 0) fail("style with namespace")
           need(4) // value hash
+          sums.mix(buffer, Hashing.attrHash(xmlNs, isStyle, nameHash, buffer.getInt(pos)))
           pos += 4
           readValueLength()
         case OpLastAttr =>
@@ -117,6 +125,7 @@ private[impl] object TapeValidator {
         case OpText =>
           if (expectAttrs) fail("text before LAST_ATTR")
           need(4) // hash
+          sums.mix(buffer, buffer.getInt(pos))
           pos += 4
           readValueLength()
         case OpClose =>
@@ -124,6 +133,8 @@ private[impl] object TapeValidator {
           if (depth == 0) fail("CLOSE without open node")
           depth -= 1
           if (pos != ends(depth)) fail("node length mismatch")
+          buffer.position(pos)
+          sums.close(buffer)
         case _ =>
           fail(s"unknown opcode $op")
       }
