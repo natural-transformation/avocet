@@ -99,8 +99,8 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   private val attrIndex = new AttrIndex
   private var attrsOpened = false
 
-  // Sibling elements often reuse the very same immutable name. Remember
-  // only successfully checked names, never headers, values or hash matches.
+  // Validate names before state checks to preserve error precedence. Cache
+  // only after a successful write, since preparing a stale tape clears names.
   private var lastTag: String = _
   private var lastAttr: String = _
   private var lastStyle: String = _
@@ -127,10 +127,8 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   else resizeBuffer(0)
 
   def openNode(xmlns: XmlNs, name: String): Unit = {
-    if (name == null || (name ne lastTag)) {
+    if (name == null || (name ne lastTag))
       NameValidator.checkTagName(name)
-      lastTag = name
-    }
     ensureWritable()
     closeAttrs()
     requestResize(OpOpenSize + name.length * 2)
@@ -147,6 +145,7 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
     lhs.put(xmlns.code)
     lhs.putInt(nameHash)
     StringHelper.putToBuffer(lhs, name, false)
+    if (name ne lastTag) lastTag = name
   }
 
   def closeNode(name: String): Unit = {
@@ -161,14 +160,11 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   }
 
   private def setAttrOrStyle(xmlNs: Byte, name: String, value: String, isStyle: Byte): Unit = {
-    if (isStyle == 1) {
-      if (name == null || (name ne lastStyle)) {
-        NameValidator.checkStyleName(name)
-        lastStyle = name
-      }
-    } else if (name == null || (name ne lastAttr)) {
-      NameValidator.checkAttrName(name)
-      lastAttr = name
+    val previousName = if (isStyle == 1) lastStyle else lastAttr
+    val nameChanged = name == null || (name ne previousName)
+    if (nameChanged) {
+      if (isStyle == 1) NameValidator.checkStyleName(name)
+      else NameValidator.checkAttrName(name)
     }
     checkValueLength(value, "attribute value")
     ensureWritable()
@@ -185,6 +181,10 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
     lhs.putInt(valueHash)
     StringHelper.putToBuffer(lhs, value, true)
     hashStack.mix(lhs, Hashing.attrHash(xmlNs, isStyle, nameHash, valueHash))
+    if (nameChanged) {
+      if (isStyle == 1) lastStyle = name
+      else lastAttr = name
+    }
   }
 
   def setAttr(xmlNs: XmlNs, name: String, value: String): Unit =
@@ -554,6 +554,10 @@ final class DiffRenderContext[-M](mc: MiscCallback[M], initialBufferSize: Int, s
   }
 
   def currentId: Id = idb.mkId
+
+  /** Test seam for name retention across failed writes and render cycles. */
+  private[avocet] def retainsName(name: String): Boolean =
+    name != null && ((name eq lastTag) || (name eq lastAttr) || (name eq lastStyle))
 
   /** Test seam: content hash of the first root node of the finalized document. Read-only. */
   private[avocet] def finalizedRootSum: Int = {

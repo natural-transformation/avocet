@@ -136,21 +136,24 @@ object DiffRenderContextRegressionTest extends TestSuite {
         val changes = runDiff(div(valueA), div(valueB))
         assert(changes == Seq(createText("1_1", valueB)))
       }
-      "exact comparisons include the last UTF-16 unit at unaligned offsets" - {
-        // Change just the last character of a saved text record while leaving
-        // its hash intact. Three code units exercise the partial-word tail.
+      "exact comparisons include both trailing bytes at unaligned offsets" - {
+        // Keep the stored hash and change one byte at a time in the final
+        // UTF-16 unit. This exercises the very last byte in either byte order.
         val original = DiffRenderContext[Nothing]()
         original.addTextNode("abc")
         original.finalizeDocument()
         original.swap()
-        val snapshot = original.save()
-        snapshot.putChar(snapshot.limit() - 2, 'd')
-        val rc = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
-        rc.addTextNode("abc")
-        rc.finalizeDocument()
-        val performer = new DiffTestChangesPerformer
-        rc.diff(performer)
-        assert(performer.result == Seq(createText("1", "abc")))
+        for (fromEnd <- Seq(1, 2)) {
+          val snapshot = original.save()
+          val offset = snapshot.limit() - fromEnd
+          snapshot.put(offset, (snapshot.get(offset) ^ 1).toByte)
+          val rc = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
+          rc.addTextNode("abc")
+          rc.finalizeDocument()
+          val performer = new DiffTestChangesPerformer
+          rc.diff(performer)
+          assert(performer.result == Seq(createText("1", "abc")))
+        }
       }
       "colliding attribute names are different attributes" - {
         val changes = runDiff(div(AttrDef(nameA) := "1"), div(AttrDef(nameB) := "1"))
@@ -271,6 +274,8 @@ object DiffRenderContextRegressionTest extends TestSuite {
         while (i < IdBuilder.MaxSiblings) { rc.addTextNode("x"); i += 1 }
         assert(rc.currentId.mkString == "1_32767")
         expectCode(RenderException.Code.LimitExceeded)(rc.addTextNode("x"))
+        expectCode(RenderException.Code.LimitExceeded)(rc.openNode(XmlNs.html, "span"))
+        assert(rc.retainsName("div"), !rc.retainsName("span"))
         // The failed call left ids untouched
         assert(rc.currentId.mkString == "1_32767")
       }
@@ -322,6 +327,43 @@ object DiffRenderContextRegressionTest extends TestSuite {
     }
 
     "lifecycle" - {
+      "the first tag after swap stays cached until reset" - {
+        val rc = DiffRenderContext[Nothing]()
+        div()(rc)
+        rc.finalizeDocument()
+        rc.swap()
+        rc.openNode(XmlNs.html, "section")
+        assert(rc.retainsName("section"))
+        rc.reset()
+        assert(!rc.retainsName("section"))
+      }
+      "rejected writes cannot repopulate the cache after finalization" - {
+        val rc = DiffRenderContext[Nothing]()
+        div(color @= "red", clazz := "item")(rc)
+        rc.finalizeDocument()
+        assert(!rc.retainsName("div"), !rc.retainsName("class"), !rc.retainsName("color"))
+        expectCode(RenderException.Code.InvalidName)(rc.openNode(XmlNs.html, "bad tag"))
+        expectCode(RenderException.Code.InvalidName)(rc.setAttr(XmlNs.html, "bad attr", "x"))
+        expectCode(RenderException.Code.InvalidName)(rc.setStyle("bad style", "x"))
+        expectCode(RenderException.Code.InvalidState)(rc.openNode(XmlNs.html, "p"))
+        expectCode(RenderException.Code.InvalidState)(rc.setAttr(XmlNs.html, "title", "x"))
+        expectCode(RenderException.Code.InvalidState)(rc.setStyle("width", "1px"))
+        assert(!rc.retainsName("p"), !rc.retainsName("title"), !rc.retainsName("width"))
+      }
+      "rejected values and late attributes leave the last accepted names intact" - {
+        val rc = DiffRenderContext[Nothing]()
+        rc.openNode(XmlNs.html, "div")
+        rc.setStyle("color", "red")
+        rc.setAttr(XmlNs.html, "class", "item")
+        val oversized = "x".repeat(DiffRenderContext.MaxTextLength + 1)
+        expectCode(RenderException.Code.LimitExceeded)(rc.setAttr(XmlNs.html, "title", oversized))
+        expectCode(RenderException.Code.LimitExceeded)(rc.setStyle("width", oversized))
+        assert(rc.retainsName("class"), rc.retainsName("color"))
+        rc.addTextNode("text")
+        expectCode(RenderException.Code.InvalidState)(rc.setAttr(XmlNs.html, "title", "x"))
+        expectCode(RenderException.Code.InvalidState)(rc.setStyle("width", "1px"))
+        assert(rc.retainsName("class"), rc.retainsName("color"))
+      }
       "diff without finalizeDocument fails clearly" - {
         val rc = DiffRenderContext[Nothing]()
         div("x")(rc)
@@ -384,6 +426,25 @@ object DiffRenderContextRegressionTest extends TestSuite {
     }
 
     "save and restore" - {
+      "restore refreshes a finalized lhs before diffing it against the saved baseline" - {
+        val doc = div(clazz := "a", clazz := "b", clazz := "a")
+        val original = DiffRenderContext[Nothing]()
+        doc(original)
+        original.finalizeDocument()
+        original.swap()
+        doc(original)
+        original.finalizeDocument()
+        val snapshot = original.save()
+        val sumOffset = 16 + 1 // v2 header, lhs OPEN
+        val stale = ~original.finalizedRootSum
+        snapshot.putInt(sumOffset, stale)
+        val restored = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
+        val performer = new DiffTestChangesPerformer
+        restored.diff(performer)
+        assert(restored.finalizedRootSum == original.finalizedRootSum, performer.result.isEmpty)
+        assert(snapshot.getInt(sumOffset) == stale)
+      }
+
       "restore refreshes the sum before diffing unchanged duplicate attributes" - {
         val doc = div(clazz := "a", clazz := "b", clazz := "a")
         val original = DiffRenderContext[Nothing]()
