@@ -1,4 +1,4 @@
-# Rendering experiments, 2026-12-27
+# Rendering experiments, December 27–28, 2026
 
 ## What counts as a 100% improvement?
 
@@ -14,8 +14,57 @@ A real application may have a different mix.
 
 The PR keeps the resizable attribute index from [PR #6](https://github.com/natural-transformation/avocet/pull/6).
 Both sides use the benchmark harness from `ccf10c8` with the same task-list
-source added. The candidate renderer is `ed6cd36`. See the
-[code review guide](../CODE-REVIEW-GUIDE.md) for the affected paths.
+source added. See the [code review guide](../CODE-REVIEW-GUIDE.md) for the
+affected paths.
+
+### After code review, December 28
+
+The cache fix in `7d3059b` measured **2.51× JVM throughput (+151%)** against
+the recorded main baseline across the ten scenarios. The ratio of summed
+times was 3.05×. Eight scenarios more than doubled. Static HTML improved
+1.49× and the all-text collision case improved 1.51×. The separate task
+list measured 2.73× for selection changes and 1.83× for serialization.
+
+The [CSV](measurements.csv) records the fixed renderer as `reviewed`.
+I ran the same command on the previous draft (`73aec04`, labelled
+`pre-review`) immediately afterwards. Both used the same two-fork settings
+as December 27. The table shows JMH means and 99.9% confidence intervals.
+The speedup column divides the December 27 `base` time by the reviewed time.
+
+| Scenario | Previous draft µs/op | Reviewed µs/op | Speedup vs main |
+| --- | ---: | ---: | ---: |
+| collidingValuesAllChange | 108.69 ± 3.46 | 108.64 ± 3.59 | 1.51× |
+| deepUnchanged | 7.02 ± 0.68 | 8.78 ± 1.06 | 2.07× |
+| growThenShrink | 102.05 ± 3.99 | 96.79 ± 19.75 | 2.32× |
+| longNamesUnchanged | 128.65 ± 2.65 | 131.65 ± 3.57 | 6.09× |
+| manyAttrsOneChange | 5.46 ± 0.24 | 5.75 ± 0.29 | 2.13× |
+| renderOnly | 73.31 ± 5.93 | 72.51 ± 5.12 | 2.92× |
+| singleAttrChange | 90.10 ± 3.55 | 90.02 ± 4.34 | 2.90× |
+| singleTextChange | 130.03 ± 44.49 | 94.44 ± 3.83 | 2.72× |
+| staticHtml5 | 62.38 ± 2.00 | 61.96 ± 5.13 | 1.49× |
+| unchangedTree | 78.75 ± 12.94 | 77.34 ± 4.64 | 3.08× |
+| changeSelection | 66.82 ± 0.90 | 69.61 ± 1.77 | 2.73× |
+| serialize | 73.49 ± 2.21 | 78.88 ± 6.68 | 1.83× |
+
+The geometric mean of the ten ratios between the two December 28 runs
+was 1.01×. The wide interval on the previous draft's single-text edit
+makes that comparison noisy. The deep tree and 64-attribute case took
+25% and 5% longer respectively on the fixed renderer in this run.
+On a repeat limited to those two scenarios, the deep tree measured
+7.56 ± 0.71 µs on the fixed renderer versus 7.10 ± 0.18 µs on the prior
+draft. The 64-attribute case measured 5.48 ± 0.41 versus 5.76 ± 0.52 µs.
+The intervals overlap in both cases. The CSV keeps these runs separately
+as `reviewed-repeat` and `previous-repeat`. They are excluded from the
+aggregate.
+
+As a negative control, an isolated checkout kept the old cache ordering,
+skipped the last byte in Scala.js and retained a stale finalized subtree
+sum during restore. The cache and restore tests failed on both platforms.
+The trailing-byte test also failed on Scala.js. All passed on the fixed code.
+
+### Before code review, December 27
+
+The original candidate renderer was `ed6cd36`.
 
 **2.78× JVM throughput (+178%)** by geometric mean across the ten
 existing scenarios. The sum of the mean times fell from 2,281.59 µs on
@@ -177,10 +226,11 @@ profiler's unadjusted values.
   subtree sums on the private copy, so even unchanged raw documents with
   duplicate attributes take the identical-subtree path. This adds work at
   restore time. The steady-state measurements exclude restoring snapshots.
-- The diff writer remembers at most one successfully checked tag, attribute
-  and style name each, bounded to 1,024 UTF-16 units per name. It clears
-  those references at finalization and reset. Validation reuse requires
-  the same string reference on the JVM. No header or payload is cached.
+- The diff writer checks names before checking state, so an invalid name
+  still takes precedence. It remembers a name only once its write succeeds.
+  Each context holds at most one name per kind (tag, attribute or style), bounded
+  to 1,024 UTF-16 units per name. Finalization and reset clear the references.
+  Validation reuse requires the same string reference on the JVM.
 - The prototype's fixed 2 KiB index could leave long scans when different
   hashes shared a bucket. The final branch keeps the [existing index and
   trimming behavior](../README.md#memory-allocation-model-explanation).
@@ -190,7 +240,7 @@ profiler's unadjusted values.
 - The HTML and XHTML writers emit the same four escape sequences, copying
   runs of unchanged characters directly into the result builder.
 
-The rebased suite passed on JVM (188), Scala.js (179) and DOM (4), including
+The reviewed suite passed on JVM (192), Scala.js (183) and DOM (4), including
 the allocation and scaling guards. Each platform's three ScalaCheck
 properties ran 100 cases each. Chromium and WebKit passed 50 DOM checks
 apiece, and all 16 browser runner checks passed. Added cases cover
@@ -209,7 +259,7 @@ sbt 1.10.7 and JMH 1.37.
 Use separate checkouts of `ccf10c8` and the PR head. Copy only
 [`TaskListBenchmark.scala`](src/main/scala/levsha/benchmark/TaskListBenchmark.scala)
 into the same directory on the base. Run sequentially, changing `base.json`
-to `candidate.json` in the second checkout.
+to `reviewed.json` in the second checkout.
 
 ```sh
 nix develop . --no-write-lock-file --command sbt \
@@ -249,12 +299,12 @@ import csv
 from collections import defaultdict
 from statistics import geometric_mean, mean
 
-runs = {"base": defaultdict(list), "candidate": defaultdict(list)}
+runs = {"base": defaultdict(list), "reviewed": defaultdict(list)}
 with open("bench/measurements.csv") as f:
     for row in csv.DictReader(f):
         if row["run"] in runs and row["benchmark"] not in {"changeSelection", "serialize"}:
             runs[row["run"]][row["benchmark"]].append(float(row["us_per_op"]))
-before, after = runs["base"], runs["candidate"]
+before, after = runs["base"], runs["reviewed"]
 assert before.keys() == after.keys() and len(before) == 10
 assert all(len(samples) == 10 for run in runs.values() for samples in run.values())
 print("Geometric mean", geometric_mean(mean(before[k]) / mean(after[k]) for k in before))
