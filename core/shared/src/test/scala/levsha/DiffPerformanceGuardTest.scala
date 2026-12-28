@@ -21,14 +21,28 @@ object DiffPerformanceGuardTest extends TestSuite {
 
     "unchanged tree: diff cost scales linearly with tree size" - {
       val small = 2000
-      val large = small * 8
+      val scale = 8
+      val large = small * scale
       val rcSmall = withBaseline(wide(_, small))
       val rcLarge = withBaseline(wide(_, large))
       val performer = new CountingPerformer
       // Warm up both paths before measuring.
       cycle(rcSmall, performer)(wide(_, small)); cycle(rcLarge, performer)(wide(_, large))
-      val smallTime = timeMin(Runs) { var i = 0; while (i < 8) { cycle(rcSmall, performer)(wide(_, small)); i += 1 } }
-      val largeTime = timeMin(Runs)(cycle(rcLarge, performer)(wide(_, large)))
+      // Interleave equal amounts of work so a JIT stall is less likely to
+      // affect every sample of just one size while other suites compile.
+      var smallTime = Long.MaxValue
+      var largeTime = Long.MaxValue
+      for (_ <- 0 until 40) {
+        val batchTime = timeMin(1) {
+          var i = 0
+          while (i < scale) {
+            cycle(rcSmall, performer)(wide(_, small))
+            i += 1
+          }
+        }
+        smallTime = math.min(smallTime, batchTime)
+        largeTime = math.min(largeTime, timeMin(1)(cycle(rcLarge, performer)(wide(_, large))))
+      }
       val ratio = largeTime.toDouble / smallTime
       assert(performer.count == 0)
       // Linear: ratio about 1. Quadratic: about 8.

@@ -281,9 +281,20 @@ equal-length collisions, unaligned tails, a snapshot from the original
 commit, duplicate and reordered attributes, performer retry, ID snapshots,
 name-validation boundaries and escaped Unicode.
 
-In the follow-up run, the JVM unchanged-tree scaling guard initially
-reported 8.56 against its limit of 3.5. It passed twice in isolation
-and in the full rerun without edits to the guard or its threshold.
+The [unchanged-tree scaling guard](../core/shared/src/test/scala/levsha/DiffPerformanceGuardTest.scala)
+once reported 8.56 against its 3.5 limit on the JVM. It passed twice in
+isolation and on a full rerun. The original guard timed seven small batches
+followed by seven large ones. Under compiler load, a JIT stall could
+affect every sample of just one size.
+
+The revised guard alternates 40 times between eight 2,000-child cycles
+and one 16,000-child cycle. It compares the fastest times for equal child
+counts and keeps the 3.5 limit. It passed 200 runs across four fresh JVMs
+while a second thread repeatedly compiled `DiffRenderContext.scala` in
+the same JVM. In a separate check, the normal renderer measured 0.96.
+An isolated variant that repeated the full subtree comparison once per
+4 KiB of matched data (capped at 512 extra passes) measured 6.39 and
+failed the guard as intended.
 
 The mixed snapshot test compares every byte after restoring both tapes.
 In isolated JVM runs it caught five individual faults. Those were

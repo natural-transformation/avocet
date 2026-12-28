@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Performance
+
+Across [ten rendering and diffing benchmarks](bench/EXPERIMENTS.md#same-session-comparison-december-28),
+throughput improved by a geometric mean of **2.69× on the JVM** and
+**1.60× on Scala.js under Node** compared with 2.0.2.
+
 ### Renderer compatibility
 
 - **Spoonbill acceptance tests.** Update the subtree collision pair from
@@ -16,7 +22,8 @@
   unchanged. Restore now rebuilds subtree sums on a private copy. When
   rolling back to 2.0.2, rebuild views with duplicate attribute or style
   keys from an empty baseline. The older reader keeps the newer sums and
-  can emit an unexpected set even for an unchanged view.
+  can leave an unchanged view with the wrong value. For example, a key
+  set to `a`, `b`, then `a` can end up as `b` after the first diff.
 
 ## 2.0.1 (2026-11-11)
 
