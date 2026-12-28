@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Renderer compatibility
+
+- **Spoonbill acceptance tests.** Update the subtree collision pair from
+  `s121742`/`s143709` to `item-117924`/`item-195983` in the same change
+  that upgrades Spoonbill from Avocet 2.0.2. Update
+  [`RendererCollisionWitnesses.scala`](https://github.com/natural-transformation/spoonbill/blob/68802a1b12be531a969d863731914b326ef23573/modules/standalone/src/test/scala/avocet/RendererCollisionWitnesses.scala#L30-L31),
+  [`misc/renderer-acceptance-cases.cjs`](https://github.com/natural-transformation/spoonbill/blob/68802a1b12be531a969d863731914b326ef23573/misc/renderer-acceptance-cases.cjs#L111-L134)
+  and [`docs/renderer-acceptance.md`](https://github.com/natural-transformation/spoonbill/blob/68802a1b12be531a969d863731914b326ef23573/docs/renderer-acceptance.md#L70).
+  Each pair collides only on its corresponding engine. A mismatched pair
+  stops the test server at startup. Application templates need no changes.
+- **Saved buffers.** The v2 layout and native byte-order requirement are
+  unchanged. Restore now rebuilds subtree sums on a private copy. When
+  rolling back to 2.0.2, rebuild views with duplicate attribute or style
+  keys from an empty baseline. The older reader keeps the newer sums and
+  can emit an unexpected set even for an unchanged view.
+
 ## 2.0.1 (2026-11-11)
 
 Patch release. `CssValue` rejects comments it accepted in 2.0.0, and

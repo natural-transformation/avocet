@@ -487,6 +487,33 @@ object DiffRenderContextRegressionTest extends TestSuite {
         }
       }
 
+      "restore rebuilds the writer's sums for every record kind" - {
+        val original = DiffRenderContext[Nothing]()
+        def render(text: String): Unit = {
+          original.openNode(XmlNs.html, "div")
+          original.setStyle("width", "1px")
+          original.setAttr(XmlNs.html, "width", "1")
+          original.setAttr(XmlNs.xlink, "href", "x")
+          original.addTextNode(text)
+          original.openNode(XmlNs.svg, "svg")
+          original.openNode(XmlNs.svg, "g")
+          original.closeNode("g")
+          original.closeNode("svg")
+          original.addTextNode("tail")
+          original.closeNode("div")
+          original.finalizeDocument()
+        }
+
+        render("before")
+        original.swap()
+        render("after")
+        // A diff can emit the right callbacks even if a stale sum forces
+        // unnecessary descent. Compare every rebuilt sum on both tapes.
+        val snapshot = original.save()
+        val restored = DiffRenderContext[Nothing](savedBuffer = Some(snapshot))
+        assert(restored.save() == snapshot)
+      }
+
       def saved(): ByteBuffer = {
         val rc = DiffRenderContext[Nothing]()
         div(clazz := "a", span("x"))(rc)

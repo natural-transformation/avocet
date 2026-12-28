@@ -57,11 +57,13 @@ Performance guards and the allocation guard: see "T8 (partial)" below.
 - Changed: header cache removed; 16-bit name lengths; relative node lengths;
   `regionsEqual` after every hash match (tags, texts, attribute names and
   values, whole subtrees); `Hashing` seam; `finalizedRootSum` read-only seam.
-- Validation: `DiffRenderContextRegressionTest` "D2", "D3", "D4" groups (JVM
-  and JS). Collision fixtures: `Aa`/`BB` (names), `t86388`/`t118091`
-  (values), `s121742`/`s143709` (`div(text)` subtree sums; found once by an
-  offline search over 143 709 candidates, hard-coded, asserted to still
-  collide). Warm-up order across contexts covered.
+- The JVM and Scala.js regression tests cover warm-up order across contexts,
+  colliding names (`Aa`/`BB`) and colliding values (`t86388`/`t118091`).
+  The original M1 run used `s121742`/`s143709` for byte-wise subtree sums.
+  The [current fixtures](core/shared/src/test/scala/levsha/HashCollisionFixtures.scala)
+  use `item-117924`/`item-195983`. These texts have equal lengths and equal
+  value hashes, so their `div(text)` sums also match. The D4 tests check the
+  sum collision and require a text update at both the root and nested levels.
 - Saved buffer compatibility: format v2 with validation; old format rejected.
 
 ## T4: D5 checked limits and restore validation
@@ -545,8 +547,8 @@ Browser path: real Spoonbill service, HTML5 SSR, bootstrap and assembled client
 - Cases, in Chromium and WebKit with default and preset ids:
   - long names: tags of 12/64/1024 characters, attributes of 31/256/1024
     characters sharing the old 10/29-character prefixes;
-  - Avocet's fixed collision witnesses (`Aa`/`BB`, `t86388`/`t118091`,
-    `s121742`/`s143709`), checked to still collide in the resolved JAR;
+  - Avocet 2.0.0's fixed collision witnesses (`Aa`/`BB`, `t86388`/`t118091`,
+    `s121742`/`s143709`), verified against the 2.0.0 JAR used in this run;
   - quote-, delimiter- and markup-bearing attribute and style data, plus a
     same-name style and attribute;
   - the SSR first patch across a styled parent, a text node after an element, a
