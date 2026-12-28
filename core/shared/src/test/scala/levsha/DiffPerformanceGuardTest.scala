@@ -15,7 +15,7 @@ object DiffPerformanceGuardTest extends TestSuite {
 
   import PerfFixtures._
 
-  val Runs = 7
+  val Runs = 40
 
   val tests = Tests {
 
@@ -28,21 +28,13 @@ object DiffPerformanceGuardTest extends TestSuite {
       val performer = new CountingPerformer
       // Warm up both paths before measuring.
       cycle(rcSmall, performer)(wide(_, small)); cycle(rcLarge, performer)(wide(_, large))
-      // Interleave equal amounts of work so a JIT stall is less likely to
-      // affect every sample of just one size while other suites compile.
-      var smallTime = Long.MaxValue
-      var largeTime = Long.MaxValue
-      for (_ <- 0 until 40) {
-        val batchTime = timeMin(1) {
-          var i = 0
-          while (i < scale) {
-            cycle(rcSmall, performer)(wide(_, small))
-            i += 1
-          }
+      val (smallTime, largeTime) = timeMinPair(Runs) {
+        var i = 0
+        while (i < scale) {
+          cycle(rcSmall, performer)(wide(_, small))
+          i += 1
         }
-        smallTime = math.min(smallTime, batchTime)
-        largeTime = math.min(largeTime, timeMin(1)(cycle(rcLarge, performer)(wide(_, large))))
-      }
+      }(cycle(rcLarge, performer)(wide(_, large)))
       val ratio = largeTime.toDouble / smallTime
       assert(performer.count == 0)
       // Linear: ratio about 1. Quadratic: about 8.
@@ -53,12 +45,23 @@ object DiffPerformanceGuardTest extends TestSuite {
       val n = 8000
       val rc = withBaseline(wide(_, n))
       val performer = new CountingPerformer
-      cycle(rc, performer)(wide(_, n, changed = n / 2))
-      // Render only (no diff) versus render + diff; measured on the same context.
-      val renderTime = timeMin(Runs) { rc.reset(); wide(rc, n, changed = n / 2); rc.finalizeDocument() }
-      val cycleTime = timeMin(Runs) { rc.reset(); cycle(rc, performer)(wide(_, n, changed = n / 2)) }
-      // Sanity: the baseline now has one changed text; rendering the plain tree reverts exactly it.
-      cycle(rc, performer)(wide(_, n, changed = n / 2))
+      var at = n / 2
+      cycle(rc, performer)(wide(_, n, changed = at))
+      // Use the same input for both sides of a pair. Only the diff cycle
+      // publishes it, reverting the previous edit and applying the next one.
+      var changedCycles = 0
+      val (renderTime, cycleTime) = timeMinPair(Runs) {
+        at = (at + 1) % n
+        rc.reset()
+        wide(rc, n, changed = at)
+        rc.finalizeDocument()
+      } {
+        rc.reset()
+        val changes = cycle(rc, performer)(wide(_, n, changed = at))
+        if (changes == 2) changedCycles += 1
+      }
+      assert(changedCycles == Runs)
+      // Returning to the plain tree reverts just the last edit.
       val changes = cycle(rc, performer)(wide(_, n))
       assert(changes == 1)
       // The diff reads what the render wrote once; it must stay cheaper than three extra renders.
@@ -70,8 +73,13 @@ object DiffPerformanceGuardTest extends TestSuite {
       val rcShallow = withBaseline(deep(_, 25))
       val rcDeep = withBaseline(deep(_, 250))
       cycle(rcShallow, performer)(deep(_, 25)); cycle(rcDeep, performer)(deep(_, 250))
-      val shallow = timeMin(Runs) { var i = 0; while (i < 10) { cycle(rcShallow, performer)(deep(_, 25)); i += 1 } }
-      val deepTime = timeMin(Runs)(cycle(rcDeep, performer)(deep(_, 250)))
+      val (shallow, deepTime) = timeMinPair(Runs) {
+        var i = 0
+        while (i < 10) {
+          cycle(rcShallow, performer)(deep(_, 25))
+          i += 1
+        }
+      }(cycle(rcDeep, performer)(deep(_, 250)))
       assert(deepTime.toDouble / shallow < 3.5)
     }
 
@@ -88,8 +96,7 @@ object DiffPerformanceGuardTest extends TestSuite {
       }
       batch(rcSmall, 64)
       batch(rcLarge, 512)
-      val small = timeMin(Runs)(batch(rcSmall, 64))
-      val large = timeMin(Runs)(batch(rcLarge, 512))
+      val (small, large) = timeMinPair(Runs)(batch(rcSmall, 64))(batch(rcLarge, 512))
       assert(performer.count == 2)
       // Eight times as many attributes costs about 8x with the index and 64x with nested scans.
       assert(large.toDouble / small < 24)
@@ -103,8 +110,7 @@ object DiffPerformanceGuardTest extends TestSuite {
       cycle(grown, performer)(wide(_, 30000))
       cycle(grown, performer)(wide(_, 20))
       smallCycles(fresh); smallCycles(grown)
-      val freshTime = timeMin(Runs)(smallCycles(fresh))
-      val grownTime = timeMin(Runs)(smallCycles(grown))
+      val (freshTime, grownTime) = timeMinPair(Runs)(smallCycles(fresh))(smallCycles(grown))
       // A per-cycle cost proportional to the retained buffer (for example zero-filling it) trips this.
       assert(grownTime.toDouble / freshTime < 4)
     }
@@ -116,8 +122,13 @@ object DiffPerformanceGuardTest extends TestSuite {
         rc.mkString.length
       }
       render(2000); render(16000)
-      val small = timeMin(Runs) { var i = 0; while (i < 8) { render(2000); i += 1 } }
-      val large = timeMin(Runs)(render(16000))
+      val (small, large) = timeMinPair(Runs) {
+        var i = 0
+        while (i < 8) {
+          render(2000)
+          i += 1
+        }
+      }(render(16000))
       assert(large.toDouble / small < 3.5)
     }
   }

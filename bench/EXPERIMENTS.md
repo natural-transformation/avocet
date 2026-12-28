@@ -281,13 +281,15 @@ equal-length collisions, unaligned tails, a snapshot from the original
 commit, duplicate and reordered attributes, performer retry, ID snapshots,
 name-validation boundaries and escaped Unicode.
 
+### Timing guards
+
 The [unchanged-tree scaling guard](../core/shared/src/test/scala/levsha/DiffPerformanceGuardTest.scala)
 once reported 8.56 against its 3.5 limit on the JVM. It passed twice in
 isolation and on a full rerun. The original guard timed seven small batches
 followed by seven large ones. Under compiler load, a JIT stall could
 affect every sample of just one size.
 
-The revised guard alternates 40 times between eight 2,000-child cycles
+The first revision alternated 40 times between eight 2,000-child cycles
 and one 16,000-child cycle. It compares the fastest times for equal child
 counts and keeps the 3.5 limit. It passed 200 runs across four fresh JVMs
 while a second thread repeatedly compiled `DiffRenderContext.scala` in
@@ -295,6 +297,27 @@ the same JVM. In a separate check, the normal renderer measured 0.96.
 An isolated variant that repeated the full subtree comparison once per
 4 KiB of matched data (capped at 512 extra passes) measured 6.39 and
 failed the guard as intended.
+
+A later review reproduced a false alarm in the attribute guard. All six
+guards now use [`timeMinPair`](../core/shared/src/test/scala/levsha/PerfFixtures.scala)
+to alternate the two workloads for 40 rounds and retain each side's
+fastest time. All ratio limits are unchanged. Four fresh JVMs each ran
+the full set 50 times while another thread in the same JVM repeatedly
+compiled `DiffRenderContext.scala`. All 1,200 guard executions passed.
+
+The wide-tree edit guard used to repeat the warm-up edit, so every timed
+diff skipped an identical tree. It now moves the edit once per pair and
+uses the same input for render-only and render-plus-diff. Each timed diff
+must emit two callbacks, one to undo the previous edit and one to apply
+the new edit. The final return to the plain tree must emit one.
+
+In an isolated JVM check, repeating each equal non-root subtree comparison
+256 extra times left the root skip fast. The old guard missed this fault
+in all five trials. The new guard caught it in all three trials, with
+cycle-to-render ratios of 32.52–34.69 against the limit of 4. Healthy
+controls passed in both versions.
+
+### Snapshot and compatibility checks
 
 The mixed snapshot test compares every byte after restoring both tapes.
 In isolated JVM runs it caught five individual faults. Those were
