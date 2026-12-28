@@ -17,6 +17,39 @@ Both sides use the benchmark harness from `ccf10c8` with the same task-list
 source added. See the [code review guide](../CODE-REVIEW-GUIDE.md) for the
 affected paths.
 
+### Same-session comparison, December 28
+
+The earlier comparison used a main baseline measured the previous day.
+To reduce the effect of changes in machine load, I ran main (`ccf10c8`),
+the PR (`80cd075`), the PR again, then main again on each runtime. The
+timed code is identical to `7d3059b`. The two additional tests and the
+documentation updates leave the renderer unchanged.
+
+Across the ten scenarios the geometric mean speedup was **2.69× on
+the JVM (+169%)** and **1.60× on Scala.js under Node (+60%)**. All
+scenarios improved. Eight JVM scenarios more than doubled. The Node
+results ranged from 1.26× to 1.91×.
+
+| Scenario | JVM base | JVM PR | JVM gain | Node base | Node PR | Node gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| renderOnly | 210.40 | 66.39 | 3.17× | 1,070.45 | 561.86 | 1.91× |
+| unchangedTree | 244.45 | 72.70 | 3.36× | 1,459.86 | 862.20 | 1.69× |
+| singleTextChange | 258.49 | 90.04 | 2.87× | 1,453.85 | 931.35 | 1.56× |
+| singleAttrChange | 260.90 | 84.60 | 3.08× | 1,493.88 | 947.48 | 1.58× |
+| deepUnchanged | 19.88 | 7.15 | 2.78× | 108.67 | 69.91 | 1.55× |
+| manyAttrsOneChange | 12.17 | 5.37 | 2.27× | 50.98 | 40.51 | 1.26× |
+| longNamesUnchanged | 782.09 | 127.14 | 6.15× | 3,255.90 | 1,836.31 | 1.77× |
+| collidingValuesAllChange | 166.24 | 109.98 | 1.51× | 1,140.07 | 809.91 | 1.41× |
+| growThenShrink | 239.74 | 101.90 | 2.35× | 1,343.17 | 872.10 | 1.54× |
+| staticHtml5 | 95.04 | 61.29 | 1.55× | 304.59 | 166.09 | 1.83× |
+
+Times are µs/op. The JVM columns use the mean of ten JMH measurements
+per scenario and revision. The Scala.js columns use the median of ten
+timed windows under Node 22.21.1 with `fastLinkJS`. Each gain divides the
+base time by the PR time. These measurements cover the renderer and
+counting callbacks. They exclude browser patching and network latency.
+The [paired measurements](paired.csv) preserve all four runs in order.
+
 ### After code review, December 28
 
 The cache fix in `7d3059b` measured **2.51× JVM throughput (+151%)** against
@@ -240,7 +273,7 @@ profiler's unadjusted values.
 - The HTML and XHTML writers emit the same four escape sequences, copying
   runs of unchanged characters directly into the result builder.
 
-The reviewed suite passed on JVM (192), Scala.js (183) and DOM (4), including
+The reviewed suite passed on JVM (194), Scala.js (185) and DOM (4), including
 the allocation and scaling guards. Each platform's three ScalaCheck
 properties ran 100 cases each. Chromium and WebKit passed 50 DOM checks
 apiece, and all 16 browser runner checks passed. Added cases cover
@@ -248,11 +281,89 @@ equal-length collisions, unaligned tails, a snapshot from the original
 commit, duplicate and reordered attributes, performer retry, ID snapshots,
 name-validation boundaries and escaped Unicode.
 
+In the follow-up run, the JVM unchanged-tree scaling guard initially
+reported 8.56 against its limit of 3.5. It passed twice in isolation
+and in the full rerun without edits to the guard or its threshold.
+
+The mixed snapshot test compares every byte after restoring both tapes.
+In isolated JVM runs it caught five individual faults. Those were
+omitting text hashes in either the writer or the reader, or ignoring
+the style flag, attribute namespace or tag namespace in the reader.
+Each fault failed only that test in the 47-test regression suite.
+
+I ran Spoonbill's `RendererCollisionWitnesses.requireStillCollide()` from
+`68802a1b` against both engines. Avocet 2.0.2 accepted the old pair and
+rejected the replacement. The PR accepted the replacement and rejected
+the old pair. This checked the startup condition only. In a separate
+rollback test, 2.0.2 restored a PR snapshot containing the same key three
+times with values `a`, `b`, `a`. Its first diff emitted a set to `b` for
+an unchanged tree, for both attributes and styles. The single-key control
+emitted nothing. See the [migration notes](../CHANGELOG.md#renderer-compatibility).
+
 ## Reproduction
 
 All runs used the repository flake (nixpkgs `c0b0e0fddf73fd517c3471e546c0df87a42d53f4`),
 Apple M4 Max, 128 GiB, Darwin 27.2.0 arm64, Azul JDK 21.0.8, Scala 3.3.7,
 sbt 1.10.7 and JMH 1.37.
+
+### Same-session runs
+
+Use the matched JMH command below with `-f 1` and only
+`.*DiffScenariosBenchmark.*`. Run each checkout twice in the order
+above with separate result files. The recorded runs invoked JMH directly
+on the compiled benchmark classpaths. Each row of `paired.csv` holds
+the five post-warm-up measurements for one scenario in one run.
+
+For Scala.js, the [timing driver](node/JsTiming.scala) uses the same
+scenario bodies with JMH annotations and imports stripped in temporary
+copies. It primes each method once, warms up for 250 ms, then measures
+five windows of at least 100 ms. It checks the sum of the return values
+outside each window. Run from the repository root with both commits available.
+
+```sh
+d=$(mktemp -d)
+for rev in ccf10c8 80cd075; do
+  mkdir "$d/$rev"
+  git archive "$rev" | tar -xf - -C "$d/$rev"
+  src="$d/$rev/core/js/src/main/scala"
+  mkdir -p "$src"
+  cp bench/node/JsTiming.scala "$src/"
+  sed -E '/^import org.openjdk.jmh.annotations/d; /^import java.util.concurrent.TimeUnit/d; s/@Benchmark def /def /; /^[[:space:]]*@/d' \
+    "$d/$rev/bench/src/main/scala/levsha/benchmark/DiffScenariosBenchmark.scala" > "$src/DiffScenariosBenchmark.scala"
+  (cd "$d/$rev" && nix develop . --no-write-lock-file --command sbt coreJS/fastLinkJS)
+  cp "$d/$rev"/core/js/target/scala-3.3.7/*-fastopt/main.js "$d/$rev.js"
+  printf '\nrunTiming();\n' >> "$d/$rev.js"
+done
+for rev in ccf10c8 80cd075 80cd075 ccf10c8; do
+  echo "$rev"
+  nix develop . --no-write-lock-file --command node "$d/$rev.js"
+done
+```
+
+Each output row gives the scenario, window number, operation count,
+elapsed milliseconds and checksum. Multiply milliseconds by 1,000 and
+divide by the operation count for µs/op.
+
+To recompute the two same-session results from the repository root, run
+
+```sh
+python3 - <<'PY'
+import csv
+from collections import defaultdict
+from statistics import geometric_mean, mean, median
+
+samples = defaultdict(list)
+with open("bench/paired.csv") as f:
+    for runtime, run, commit, scenario, *times in list(csv.reader(f))[1:]:
+        samples[runtime, commit, scenario].extend(map(float, times))
+for runtime, center in [("JVM", mean), ("Node", median)]:
+    names = {name for env, _, name in samples if env == runtime}
+    assert len(names) == 10
+    print(runtime, geometric_mean(
+        center(samples[runtime, "ccf10c8", k]) / center(samples[runtime, "80cd075", k])
+        for k in names))
+PY
+```
 
 ### Matched PR comparison
 
@@ -287,11 +398,11 @@ nix develop . --no-write-lock-file --command sbt +test domFixture/fastLinkJS ben
 nix develop .#browser --no-write-lock-file --command bash scripts/test-dom-fixture.sh
 ```
 
-### Recalculate the PR comparison
+### Recalculate the earlier cross-day comparison
 
 The CSV preserves the measured times and normalized allocations from JMH's
 JSON `rawData`, rounded to six decimal places, with warm-ups excluded.
-To recalculate the main comparison from the repository root, run
+To recalculate the 2.51× comparison from the repository root, run
 
 ```sh
 python3 - <<'PY'
